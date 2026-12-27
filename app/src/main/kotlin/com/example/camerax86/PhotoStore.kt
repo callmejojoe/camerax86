@@ -1,0 +1,108 @@
+package com.example.camerax86
+
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.net.Uri
+import android.provider.MediaStore
+import android.util.Size
+import java.io.IOException
+import java.io.OutputStream
+
+class SavedPhoto(val uri: Uri, val mimeType: String)
+
+/** Reads and writes photos in MediaStore. Everything here blocks, so call it off the main thread. */
+class PhotoStore(context: Context) {
+    private val resolver = context.contentResolver
+
+    fun newPhotoValues(format: PhotoFormat) = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, "cam_${System.currentTimeMillis()}")
+        put(MediaStore.MediaColumns.MIME_TYPE, format.mimeType)
+        put(MediaStore.MediaColumns.RELATIVE_PATH, FOLDER)
+    }
+
+    fun saveBitmap(bitmap: Bitmap, format: PhotoFormat): Uri = write(format) { out ->
+        val compress =
+            if (format == PhotoFormat.PNG) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+        if (!bitmap.compress(compress, 95, out)) throw IOException("Couldn't encode $format")
+    }
+
+    /** Stores the camera's own JPEG, marking how it has to be turned to be upright. */
+    fun saveJpegBytes(jpeg: ByteArray, rotation: Int, mirror: Boolean): Uri {
+        val uri = write(PhotoFormat.JPEG) { it.write(jpeg) }
+        resolver.openFileDescriptor(uri, "rw")?.use {
+            ExifInterface(it.fileDescriptor).apply {
+                setAttribute(ExifInterface.TAG_ORIENTATION, exifOrientation(rotation, mirror).toString())
+                saveAttributes()
+            }
+        }
+        return uri
+    }
+
+    private fun write(format: PhotoFormat, block: (OutputStream) -> Unit): Uri {
+        val values = newPhotoValues(format).apply { put(MediaStore.MediaColumns.IS_PENDING, 1) }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("MediaStore refused the photo")
+        try {
+            val out = resolver.openOutputStream(uri) ?: throw IOException("Couldn't open $uri")
+            out.use(block)
+            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+        } catch (e: Throwable) {
+            resolver.delete(uri, null, null) // don't leave half a photo behind
+            throw e
+        }
+        return uri
+    }
+
+    /** The newest photo taken by this app. It can see its own photos without a permission. */
+    fun latest(): SavedPhoto? = resolver.query(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.MIME_TYPE),
+        "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
+        arrayOf("$FOLDER/"),
+        "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.MediaColumns._ID} DESC"
+    )?.use { c ->
+        if (!c.moveToFirst()) return null
+        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0))
+        SavedPhoto(uri, c.getString(1) ?: "image/*")
+    }
+
+    fun thumbnail(uri: Uri): Bitmap = resolver.loadThumbnail(uri, Size(256, 256), null)
+
+    /** The stored pixel size, before any EXIF rotation. */
+    fun sizeOf(uri: Uri): Size? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        return if (bounds.outWidth > 0) Size(bounds.outWidth, bounds.outHeight) else null
+    }
+
+    private companion object {
+        const val FOLDER = "Pictures/camerax86"
+    }
+}
+
+/** Decodes a camera JPEG and bakes rotation and mirroring into the pixels. */
+fun decodeUpright(jpeg: ByteArray, rotation: Int, mirror: Boolean): Bitmap {
+    val source = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+        ?: throw IOException("Couldn't decode the photo")
+    if (rotation == 0 && !mirror) return source
+    val matrix = Matrix().apply {
+        postRotate(rotation.toFloat())
+        if (mirror) postScale(-1f, 1f)
+    }
+    return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, false)
+        .also { if (it !== source) source.recycle() }
+}
+
+/** EXIF orientation for "rotate clockwise, then flip left to right". */
+fun exifOrientation(rotation: Int, mirror: Boolean): Int = when (rotation) {
+    90 -> if (mirror) ExifInterface.ORIENTATION_TRANSPOSE else ExifInterface.ORIENTATION_ROTATE_90
+    180 -> if (mirror) ExifInterface.ORIENTATION_FLIP_VERTICAL else ExifInterface.ORIENTATION_ROTATE_180
+    270 -> if (mirror) ExifInterface.ORIENTATION_TRANSVERSE else ExifInterface.ORIENTATION_ROTATE_270
+    else -> if (mirror) ExifInterface.ORIENTATION_FLIP_HORIZONTAL else ExifInterface.ORIENTATION_NORMAL
+}

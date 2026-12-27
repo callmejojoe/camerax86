@@ -2,7 +2,9 @@ package com.example.camerax86
 
 import android.Manifest
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -11,9 +13,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.example.camerax86.data.AppLog
+import com.example.camerax86.data.LogLevel
 
 class MainActivity : ComponentActivity() {
     private val camera by lazy { PhotoCamera(this) }
+
+    /** Set by the camera screen while the volume buttons should act as the shutter. */
+    private var onShutterKey: (() -> Unit)? = null
 
     private val askPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -22,6 +29,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLog.init(this)
+        AppLog.write(
+            LogLevel.INFO, "App",
+            "Started on ${Build.MANUFACTURER} ${Build.MODEL}, API ${Build.VERSION.SDK_INT}"
+        )
         // Light bar icons, since the whole UI is black.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -35,7 +47,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun start() {
-        camera.bind(this)
-        setContent { CameraScreen(camera) }
+        camera.start(this)
+        setContent { CameraApp(camera, setShutterKey = { onShutterKey = it }) }
     }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val shutter = onShutterKey.takeIf { isVolumeKey(keyCode) }
+            ?: return super.onKeyDown(keyCode, event)
+        if (event.repeatCount == 0) shutter() // holding the button takes one photo, not a burst
+        return true
+    }
+
+    // Swallowed too, otherwise releasing the button still plays the volume sound.
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        (onShutterKey != null && isVolumeKey(keyCode)) || super.onKeyUp(keyCode, event)
+
+    private fun isVolumeKey(keyCode: Int) =
+        keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
 }
