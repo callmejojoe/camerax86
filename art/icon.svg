@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="432" height="432" viewBox="18 18 72 72">
+  <!-- Source of the launcher icon: a CPU that is also a camera. The Android copy of this path is
+       app/src/main/res/drawable/ic_launcher_foreground.xml; keep the two in step. The canvas is
+       108x108 as on Android, cropped here to the 72x72 a launcher shows. -->
+  <rect x="18" y="18" width="72" height="72" rx="20" fill="#1C1B1F"/>
+  <path fill="#FFB38A" fill-rule="evenodd" d="
+    M47,32 h14 a2,2 0 0 1 1.7,0.95 L65,37 H70 a5,5 0 0 1 5,5 V68 a5,5 0 0 1 -5,5 H38 a5,5 0 0 1 -5,-5 V42 a5,5 0 0 1 5,-5 H43 L45.3,32.95 A2,2 0 0 1 47,32 z
+    M54,43 a12,12 0 1 0 0,24 a12,12 0 1 0 0,-24 z
+    M54,47.5 a7.5,7.5 0 1 1 0,15 a7.5,7.5 0 1 1 0,-15 z
+    M68,41.8 a2,2 0 1 0 0,4 a2,2 0 1 0 0,-4 z"/>
+  <path fill="#FFB38A" d="
+    M28.5,45.5 h3 v4 h-3 a2,2 0 0 1 0,-4 z M28.5,53 h3 v4 h-3 a2,2 0 0 1 0,-4 z M28.5,60.5 h3 v4 h-3 a2,2 0 0 1 0,-4 z
+    M79.5,45.5 h-3 v4 h3 a2,2 0 0 0 0,-4 z M79.5,53 h-3 v4 h3 a2,2 0 0 0 0,-4 z M79.5,60.5 h-3 v4 h3 a2,2 0 0 0 0,-4 z
+    M44.5,74.5 v3 a2,2 0 0 0 4,0 v-3 z M52,74.5 v3 a2,2 0 0 0 4,0 v-3 z M59.5,74.5 v3 a2,2 0 0 0 4,0 v-3 z"/>
+</svg>

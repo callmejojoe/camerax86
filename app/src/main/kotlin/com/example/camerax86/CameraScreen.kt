@@ -97,7 +97,15 @@ enum class CaptureMode(val captureColor: Color) {
 
 private enum class Sheet { RESOLUTION, SETTINGS, VIDEO_SIZE, VIDEO_SETTINGS }
 
-private val SelectedYellow = Color(0xFFFFD60A)
+/** Warm peach, for everything selected or active. The launcher icon has it too, in colors.xml. */
+private val Accent = Color(0xFFFFB38A)
+private val AppColors = darkColorScheme(
+    primary = Accent,
+    onPrimary = Color.Black,
+    // Selected chips and the unfilled part of sliders, which are purple by default.
+    secondaryContainer = Color(0xFF5C4033),
+    onSecondaryContainer = Color(0xFFFFDCC8)
+)
 private val DimmedWhite = Color.White.copy(alpha = 0.6f)
 private val PillBackground = Color.Black.copy(alpha = 0.55f)
 private val ModeLabelWidth = 84.dp
@@ -111,7 +119,7 @@ fun CameraApp(
     setShutterKey: ((() -> Unit)?) -> Unit
 ) {
     var showLogs by rememberSaveable { mutableStateOf(false) }
-    MaterialTheme(darkColorScheme(primary = SelectedYellow, onPrimary = Color.Black)) {
+    MaterialTheme(AppColors) {
         CameraScreen(
             camera, video, active = !showLogs, askMicrophone, setShutterKey, onOpenLogs = { showLogs = true }
         )
@@ -366,7 +374,7 @@ private fun SizeButton(text: String, onClick: () -> Unit) {
 
 private fun <T> List<T>.after(item: T): T = this[(indexOf(item) + 1) % size]
 
-/** An icon that turns yellow and shows [text] beside it when the setting is active. */
+/** An icon that turns peach and shows [text] beside it when the setting is active. */
 @Composable
 private fun BarButton(
     @DrawableRes icon: Int,
@@ -374,7 +382,7 @@ private fun BarButton(
     text: String? = null,
     onClick: () -> Unit
 ) {
-    val color = if (text == null) Color.White else SelectedYellow
+    val color = if (text == null) Color.White else Accent
     Row(
         Modifier
             .clip(CircleShape)
@@ -443,7 +451,7 @@ private fun Viewfinder(
         hint?.let { FocusCircle(it, locked = camera.activeLock != null) }
 
         camera.activeLock?.let {
-            Pill(it, Modifier.align(Alignment.TopCenter).padding(top = 12.dp), SelectedYellow)
+            Pill(it, Modifier.align(Alignment.TopCenter).padding(top = 12.dp), Accent)
         }
         if (countdown > 0) Column(
             Modifier.align(Alignment.Center),
@@ -478,7 +486,7 @@ private fun FocusCircle(hint: FocusHint, locked: Boolean) {
     }
     Canvas(Modifier.fillMaxSize()) {
         drawCircle(
-            SelectedYellow, radius = 34.dp.toPx() * scale.value, center = hint.position,
+            Accent, radius = 34.dp.toPx() * scale.value, center = hint.position,
             alpha = alpha.value, style = Stroke(1.5.dp.toPx())
         )
     }
@@ -571,7 +579,7 @@ private fun ModeSwitch(selected: CaptureMode, onSelect: (CaptureMode) -> Unit) {
         modes.forEach { mode ->
             val isSelected = mode == selected
             val color by animateColorAsState(
-                if (isSelected) SelectedYellow else DimmedWhite, tween(250), label = "label"
+                if (isSelected) Accent else DimmedWhite, tween(250), label = "label"
             )
             Box(
                 Modifier
