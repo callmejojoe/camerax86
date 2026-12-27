@@ -59,17 +59,23 @@ class PhotoStore(context: Context) {
         return uri
     }
 
-    /** The newest photo taken by this app. It can see its own photos without a permission. */
-    fun latest(): SavedPhoto? = resolver.query(
-        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.MIME_TYPE),
+    /** The newest photo or video taken by this app. It can see its own files without a permission. */
+    fun latest(): SavedPhoto? = listOfNotNull(
+        newestIn(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, FOLDER),
+        newestIn(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, VideoStore.FOLDER)
+    ).maxByOrNull { it.first }?.second
+
+    private fun newestIn(collection: Uri, folder: String): Pair<Long, SavedPhoto>? = resolver.query(
+        collection,
+        arrayOf(
+            MediaStore.MediaColumns._ID, MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.DATE_ADDED
+        ),
         "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
-        arrayOf("$FOLDER/"),
+        arrayOf("$folder/"),
         "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.MediaColumns._ID} DESC"
     )?.use { c ->
         if (!c.moveToFirst()) return null
-        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0))
-        SavedPhoto(uri, c.getString(1) ?: "image/*")
+        c.getLong(2) to SavedPhoto(ContentUris.withAppendedId(collection, c.getLong(0)), c.getString(1) ?: "*/*")
     }
 
     fun thumbnail(uri: Uri): Bitmap = resolver.loadThumbnail(uri, Size(256, 256), null)

@@ -1,6 +1,7 @@
 package com.example.camerax86
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +19,7 @@ import com.example.camerax86.data.LogLevel
 
 class MainActivity : ComponentActivity() {
     private val camera by lazy { PhotoCamera(this) }
+    private val video by lazy { VideoCamera(this, onSaved = camera::refreshLastPhoto) }
 
     /** Set by the camera screen while the volume buttons should act as the shutter. */
     private var onShutterKey: (() -> Unit)? = null
@@ -26,6 +28,14 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
             if (ok) start() else finish()
         }
+
+    /** Video works without it, only silently. */
+    private val askMicrophone =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+            AppLog.write(LogLevel.INFO, "App", "Microphone ${if (ok) "allowed" else "denied"}")
+            video.refreshStatus()
+        }
+    private var askedMicrophone = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,13 +58,24 @@ class MainActivity : ComponentActivity() {
 
     private fun start() {
         camera.start(this)
-        setContent { CameraApp(camera, setShutterKey = { onShutterKey = it }) }
+        video.start(this)
+        setContent {
+            CameraApp(camera, video, ::askMicrophoneOnce, setShutterKey = { onShutterKey = it })
+        }
+    }
+
+    private fun askMicrophoneOnce() {
+        if (askedMicrophone) return
+        askedMicrophone = true
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val shutter = onShutterKey.takeIf { isVolumeKey(keyCode) }
             ?: return super.onKeyDown(keyCode, event)
-        if (event.repeatCount == 0) shutter() // holding the button takes one photo, not a burst
+        if (event.repeatCount == 0) shutter() // holding the button counts as one press
         return true
     }
 

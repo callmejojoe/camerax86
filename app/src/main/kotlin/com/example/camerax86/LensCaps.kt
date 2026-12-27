@@ -3,6 +3,8 @@ package com.example.camerax86
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureResult
+import android.util.DisplayMetrics
 import android.util.Range
 import android.util.Size
 import androidx.annotation.OptIn
@@ -118,6 +120,26 @@ fun readLensCaps(info: CameraInfo): LensCaps {
         """.trimIndent()
     )
 }
+
+/**
+ * Best preview size first: in the wanted shape, then not larger than the screen, then the sharpest.
+ */
+fun previewOrder(ratio: Float, screen: DisplayMetrics): Comparator<Size> {
+    val screenLong = maxOf(screen.widthPixels, screen.heightPixels)
+    val screenShort = minOf(screen.widthPixels, screen.heightPixels)
+    return compareBy<Size> { abs(it.width.toFloat() / it.height / ratio - 1) > 0.02f }
+        .thenBy { it.width > screenLong || it.height > screenShort }
+        .thenByDescending { it.width.toLong() * it.height }
+}
+
+/** The processing the camera says it really applied to a frame. */
+fun describeModes(r: CaptureResult) =
+    "noise reduction=${noiseReductionName(r.get(CaptureResult.NOISE_REDUCTION_MODE))}, " +
+        "edge=${edgeName(r.get(CaptureResult.EDGE_MODE))}, " +
+        "AE state=${r.get(CaptureResult.CONTROL_AE_STATE)}, " +
+        "AF state=${r.get(CaptureResult.CONTROL_AF_STATE)}, " +
+        "ISO=${r.get(CaptureResult.SENSOR_SENSITIVITY)}, " +
+        "exposure=${r.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { it / 1000 }}us"
 
 fun noiseReductionName(mode: Int?) = when (mode) {
     null -> "not reported"

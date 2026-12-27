@@ -48,13 +48,9 @@ import java.io.File
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
-import kotlin.math.abs
 
 /** Lives as long as the process, so a photo that finishes after the activity closes is still saved. */
 private val io = Executors.newSingleThreadExecutor()
-
-/** A short on-screen message. The id lets the same text show twice in a row. */
-data class UserMessage(val id: Int, val text: String)
 
 /**
  * Preview, camera controls and photo saving. The public state is Compose state, so the UI just
@@ -63,25 +59,24 @@ data class UserMessage(val id: Int, val text: String)
  * A setting that fails is reported, logged and rolled back to the last setup that delivered frames.
  */
 @OptIn(ExperimentalCamera2Interop::class)
-class PhotoCamera(private val context: Context) {
+class PhotoCamera(private val context: Context) : CameraControls {
     private val main = ContextCompat.getMainExecutor(context)
     private val store = SettingsStore(context)
     private val photos = PhotoStore(context)
 
     var settings by mutableStateOf(store.load())
         private set
-    var lens by mutableStateOf<LensCaps?>(null)
+    override var lens by mutableStateOf<LensCaps?>(null)
         private set
     var canSwapLens by mutableStateOf(false)
         private set
-    var zoom by mutableFloatStateOf(1f)
+    override var zoom by mutableFloatStateOf(1f)
         private set
-    var zoomRange by mutableStateOf(1f..1f)
+    override var zoomRange: ClosedFloatingPointRange<Float> by mutableStateOf(1f..1f)
         private set
-    var evIndex by mutableIntStateOf(0)
+    override var evIndex by mutableIntStateOf(0)
         private set
-    /** "AE/AF LOCK" or similar while locked, otherwise null. */
-    var activeLock by mutableStateOf<String?>(null)
+    override var activeLock by mutableStateOf<String?>(null)
         private set
     /** True from the shutter press until the photo is stored. Blocks a second capture. */
     var saving by mutableStateOf(false)
@@ -90,7 +85,7 @@ class PhotoCamera(private val context: Context) {
         private set
     var thumbnail by mutableStateOf<Bitmap?>(null)
         private set
-    var message by mutableStateOf<UserMessage?>(null)
+    override var message by mutableStateOf<UserMessage?>(null)
         private set
 
     private var owner: LifecycleOwner? = null
@@ -98,7 +93,11 @@ class PhotoCamera(private val context: Context) {
     private var previewView: PreviewView? = null
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
-    private var allLenses by mutableStateOf<Map<Int, LensCaps>>(emptyMap())
+    /** By facing. Empty until CameraX is ready. */
+    var allLenses by mutableStateOf<Map<Int, LensCaps>>(emptyMap())
+        private set
+    /** True while video mode has the camera. */
+    private var released = false
 
     private var bindId = 0
     private var workingSettings: CameraSettings? = null
@@ -166,6 +165,36 @@ class PhotoCamera(private val context: Context) {
         bind()
     }
 
+    /** Asks before [release]. Shows why if the camera can't be given away right now. */
+    fun canRelease(): Boolean {
+        if (saving) show("Still saving the last photo")
+        return !saving
+    }
+
+    /** Gives the camera to video mode. Returns once it is really closed. */
+    suspend fun release() {
+        if (!released) {
+            released = true
+            bindId++ // frames still on their way no longer count
+            cameraState?.removeObserver(stateObserver)
+            cameraState = null
+            camera = null
+            imageCapture = null
+            activeLock = null
+            provider?.unbindAll()
+            log(LogLevel.INFO, "Bind", "Camera released for video")
+        }
+        lens?.let { awaitCameraFree(context, it.cameraId) }
+    }
+
+    /** Takes the camera back, on the lens that video mode used last. */
+    fun resume(facing: Int?) {
+        if (!released) return
+        released = false
+        if (facing != null) settings = settings.copy(facing = facing)
+        bind()
+    }
+
     private fun readLenses(provider: ProcessCameraProvider) {
         val selectors = listOf(CameraSelector.DEFAULT_BACK_CAMERA, CameraSelector.DEFAULT_FRONT_CAMERA)
         allLenses = selectors.filter { provider.hasCamera(it) }.mapNotNull { selector ->
@@ -181,6 +210,7 @@ class PhotoCamera(private val context: Context) {
     }
 
     private fun bind() {
+        if (released) return
         val provider = provider ?: return
         val view = previewView ?: return
         val owner = owner ?: return
@@ -244,16 +274,10 @@ class PhotoCamera(private val context: Context) {
      * contains the photo's framing. The viewfinder then only has to crop it to the photo's ratio.
      */
     private fun previewResolution(lens: LensCaps): ResolutionSelector {
-        val screen = context.resources.displayMetrics
-        val screenLong = maxOf(screen.widthPixels, screen.heightPixels)
-        val screenShort = minOf(screen.widthPixels, screen.heightPixels)
-        return ResolutionSelector.Builder().setResolutionFilter { sizes, _ ->
-            sizes.sortedWith(
-                compareBy<Size> { abs(it.width.toFloat() / it.height / lens.sensorRatio - 1) > 0.02f }
-                    .thenBy { it.width > screenLong || it.height > screenShort }
-                    .thenByDescending { it.width.toLong() * it.height }
-            )
-        }.build()
+        val order = previewOrder(lens.sensorRatio, context.resources.displayMetrics)
+        return ResolutionSelector.Builder()
+            .setResolutionFilter { sizes, _ -> sizes.sortedWith(order) }
+            .build()
     }
 
     private fun exactResolution(size: Size?) = ResolutionSelector.Builder()
@@ -358,7 +382,7 @@ class PhotoCamera(private val context: Context) {
         message = UserMessage((message?.id ?: 0) + 1, text)
     }
 
-    fun dismissMessage() {
+    override fun dismissMessage() {
         message = null
     }
 
@@ -393,7 +417,7 @@ class PhotoCamera(private val context: Context) {
 
     // Zoom, exposure and focus
 
-    fun changeZoom(ratio: Float) {
+    override fun changeZoom(ratio: Float) {
         val camera = camera ?: return
         zoom = ratio.coerceIn(zoomRange)
         camera.cameraControl.setZoomRatio(zoom).onFailure {
@@ -402,7 +426,7 @@ class PhotoCamera(private val context: Context) {
         }
     }
 
-    fun changeExposure(index: Int) {
+    override fun changeExposure(index: Int) {
         val camera = camera ?: return
         val range = lens?.takeIf { it.hasExposureCompensation }?.evRange ?: return
         evIndex = range.clamp(index)
@@ -412,11 +436,9 @@ class PhotoCamera(private val context: Context) {
         }
     }
 
-    /** Focuses and meters at a point in the viewfinder. False if this lens can do neither. */
-    fun focusAt(x: Float, y: Float) = startFocus(x, y, lock = false)
+    override fun focusAt(x: Float, y: Float) = startFocus(x, y, lock = false)
 
-    /** Like [focusAt], but holds the result until [unlock]. */
-    fun lockAt(x: Float, y: Float) = startFocus(x, y, lock = true)
+    override fun lockAt(x: Float, y: Float) = startFocus(x, y, lock = true)
 
     private fun startFocus(x: Float, y: Float, lock: Boolean): Boolean {
         val camera = camera ?: return false
@@ -452,7 +474,7 @@ class PhotoCamera(private val context: Context) {
         return true
     }
 
-    fun unlock() {
+    override fun unlock() {
         if (activeLock != null) log(LogLevel.INFO, "Focus", "$activeLock released")
         activeLock = null
         camera?.cameraControl?.cancelFocusAndMetering()
@@ -601,14 +623,6 @@ class PhotoCamera(private val context: Context) {
         }
     }
 
-    private fun describeModes(r: CaptureResult) =
-        "noise reduction=${noiseReductionName(r.get(CaptureResult.NOISE_REDUCTION_MODE))}, " +
-            "edge=${edgeName(r.get(CaptureResult.EDGE_MODE))}, " +
-            "AE state=${r.get(CaptureResult.CONTROL_AE_STATE)}, " +
-            "AF state=${r.get(CaptureResult.CONTROL_AF_STATE)}, " +
-            "ISO=${r.get(CaptureResult.SENSOR_SENSITIVITY)}, " +
-            "exposure=${r.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { it / 1000 }}us"
-
     // RAW test: take one DNG into the cache. Runs once per camera and firmware.
 
     private fun rawKey(lens: LensCaps) = "${lens.cameraId}_${Build.FINGERPRINT}"
@@ -656,7 +670,8 @@ class PhotoCamera(private val context: Context) {
 
     // Gallery
 
-    private fun refreshLastPhoto() = io.execute {
+    /** Videos count too: the thumbnail shows whatever was taken last. */
+    fun refreshLastPhoto() = io.execute {
         val photo = runCatching { photos.latest() }
             .onFailure { log(LogLevel.WARN, "Gallery", "Couldn't look up the last photo: $it") }
             .getOrNull()
@@ -672,14 +687,14 @@ class PhotoCamera(private val context: Context) {
     }
 
     fun openLastPhoto() {
-        val photo = lastPhoto ?: return show("No photos yet")
+        val photo = lastPhoto ?: return show("Nothing taken yet")
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(photo.uri, photo.mimeType)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         try {
             context.startActivity(intent)
         } catch (e: ActivityNotFoundException) {
-            fail("No app can open this photo", e)
+            fail("No app can open this", e)
         }
     }
 
