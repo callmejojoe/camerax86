@@ -148,5 +148,5 @@ private fun copyToClipboard(context: Context, entries: List<LogEntry>) {
         }
     }
     context.getSystemService(ClipboardManager::class.java)
-        .setPrimaryClip(ClipData.newPlainText("camerax86 logs", text))
+        .setPrimaryClip(ClipData.newPlainText("Camerax86 logs", text))
 }

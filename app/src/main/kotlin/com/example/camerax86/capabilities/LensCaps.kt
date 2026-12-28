@@ -37,6 +37,10 @@ data class LensCaps(
     /** In nanoseconds. */
     val shutterRange: LongRange?,
     val canFocus: Boolean,
+    /** In dioptres. Null unless the lens lets apps set the distance themselves. */
+    val nearestFocus: Float?,
+    /** False if its distances are only numbers, not real ones. */
+    val focusInMetres: Boolean,
     val canMeterExposure: Boolean,
     val canLockExposure: Boolean,
     val canLockWhiteBalance: Boolean,
@@ -105,6 +109,10 @@ fun readLensCaps(info: CameraInfo): LensCaps {
     val shutters = get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
     val manual = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in capabilities &&
         CameraMetadata.CONTROL_AE_MODE_OFF in ae && isos != null && shutters != null
+    val nearest = get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+    val calibration = get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION)
+    val manualFocus = nearest > 0 && CameraMetadata.CONTROL_AF_MODE_OFF in af &&
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in capabilities
     val claimsRaw = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW in capabilities &&
         rawSizes.isNotEmpty() && ImageCapture.OUTPUT_FORMAT_RAW in formats
     val zoom = info.zoomState.value
@@ -137,6 +145,9 @@ fun readLensCaps(info: CameraInfo): LensCaps {
         isoRange = if (manual) isos.lower..isos.upper else null,
         shutterRange = if (manual) shutters.lower..shutters.upper else null,
         canFocus = afRegions > 0 && CameraMetadata.CONTROL_AF_MODE_AUTO in af,
+        nearestFocus = nearest.takeIf { manualFocus },
+        focusInMetres = calibration == CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE ||
+            calibration == CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED,
         canMeterExposure = aeRegions > 0,
         canLockExposure = aeRegions > 0 && aeLock,
         canLockWhiteBalance = awbLock,
@@ -154,6 +165,13 @@ fun readLensCaps(info: CameraInfo): LensCaps {
             }
             edge=${edge.map(::edgeName)}
             AF modes=$af, AF regions=$afRegions
+            manual focus=${
+                when {
+                    manualFocus -> "0..$nearest, calibration=$calibration"
+                    nearest <= 0 -> "not offered because the focus is fixed"
+                    else -> "not offered because the lens doesn't allow it"
+                }
+            }
             AE modes=$ae, AE regions=$aeRegions, AE lock=$aeLock
             flash unit=$flashUnit, offered=$flashModes
             EV=$evRange step $evStep

@@ -96,7 +96,7 @@ class PhotoStore(context: Context) {
     }
 
     private companion object {
-        const val FOLDER = "Pictures/camerax86"
+        const val FOLDER = "DCIM/camerax86"
     }
 }
 

@@ -37,6 +37,8 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import com.example.camerax86.camera.CameraControls
+import com.example.camerax86.camera.Focus
+import com.example.camerax86.camera.FocusControl
 import com.example.camerax86.camera.ManualExposure
 import com.example.camerax86.camera.RequestOptions
 import com.example.camerax86.camera.UserMessage
@@ -105,6 +107,9 @@ class PhotoCamera(private val context: Context) : CameraControls {
         private set
 
     override val whiteBalance: WhiteBalanceControl = WhiteBalanceControl(
+        MainScope(), { lens }, { lastFrame }, ::applyManualControls, ::show, ::log
+    )
+    override val manualFocus: FocusControl = FocusControl(
         MainScope(), { lens }, { lastFrame }, ::applyManualControls, ::show, ::log
     )
     val gallery = Gallery(context, photos, main, ::show, ::fail, ::log)
@@ -264,6 +269,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
             zoom = 1f
             manualExposure = null
             whiteBalance.reset()
+            manualFocus.reset()
         }
         whiteBalance.renewLock()
         this.lens = lens
@@ -327,7 +333,9 @@ class PhotoCamera(private val context: Context) : CameraControls {
     private fun restoreControls(camera: Camera) {
         camera.cameraInfo.zoomState.value?.let { zoomRange = it.minZoomRatio..it.maxZoomRatio }
         if (zoom != 1f) changeZoom(zoom)
-        if (manualExposure != null || whiteBalance.current != WhiteBalance.Auto) applyManualControls()
+        if (manualExposure != null || whiteBalance.current != WhiteBalance.Auto || manualFocus.current != Focus.Auto) {
+            applyManualControls()
+        }
     }
 
     // Failure handling
@@ -524,7 +532,12 @@ class PhotoCamera(private val context: Context) : CameraControls {
         if (activeLock != null) unlock()
     }
 
-    /** Exposure and white balance, for the preview and the photo, on top of what CameraX sets. */
+    override fun resetFocus() {
+        manualFocus.automatic()
+        unlock()
+    }
+
+    /** Exposure, white balance and focus, for the preview and the photo, on top of what CameraX sets. */
     private fun applyManualControls() {
         val control = Camera2CameraControl.from(camera?.cameraControl ?: return)
         val exposure = manualExposure
@@ -536,17 +549,20 @@ class PhotoCamera(private val context: Context) : CameraControls {
             .setCaptureRequestOption(
                 CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposure.shutter, 1_000_000_000L / 30)
             )
-        // Automatic is what CameraX does by itself.
-        if (whiteBalance.current != WhiteBalance.Auto) whiteBalance.addTo(object : RequestOptions {
+        val request = object : RequestOptions {
             override fun <T : Any> set(key: CaptureRequest.Key<T>, value: T) {
                 options.setCaptureRequestOption(key, value)
             }
-        })
+        }
+        // Automatic is what CameraX does by itself.
+        if (whiteBalance.current != WhiteBalance.Auto) whiteBalance.addTo(request)
+        manualFocus.addTo(request)
         // Replaces everything that was set before.
         control.setCaptureRequestOptions(options.build()).onFailure {
-            fail("Exposure or white balance didn't change", it)
+            fail("Exposure, focus or white balance didn't change", it)
             manualExposure = null
             whiteBalance.reset()
+            manualFocus.reset()
         }
     }
 
@@ -556,7 +572,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
 
     private fun startFocus(x: Float, y: Float, lock: Boolean): Boolean {
         val camera = camera ?: return false
-        val lens = lens ?: return false
+        val lens = manualFocus.forTaps(lens ?: return false)
         val view = previewView ?: return false
         val label = lens.lockLabel
         if (lock && label == null) {
@@ -566,7 +582,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
         val targets = (if (lens.canFocus) FocusMeteringAction.FLAG_AF else 0) or
             (if (lens.canMeterExposure) FocusMeteringAction.FLAG_AE else 0)
         if (targets == 0) {
-            show("This lens has fixed focus")
+            show(if (manualFocus.current == Focus.Auto) "This lens has fixed focus" else "Focus is held")
             return false
         }
         val action = FocusMeteringAction.Builder(view.meteringPointFactory.createPoint(x, y), targets)
@@ -733,6 +749,6 @@ class PhotoCamera(private val context: Context) : CameraControls {
         "size=$photoSize", "format=$format", "flash=$flash", "timer=${settings.timer.seconds}s",
         "stock=$stockProcessing", "nr=$noiseReduction", "profile=${profile.id}", "zoom=%.2f".format(zoom),
         "exposure=${manualExposure ?: "auto"}",
-        "mirror=${settings.mirrorSelfie && canMirror}", "wb=${whiteBalance.current}", "lock=${activeLock ?: "none"}"
+        "mirror=${settings.mirrorSelfie && canMirror}", "wb=${whiteBalance.current}", "focus=${manualFocus.current}", "lock=${activeLock ?: "none"}"
     ).joinToString(" ")
 }

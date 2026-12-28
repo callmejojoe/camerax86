@@ -11,13 +11,15 @@ android {
     applicationId = "com.joe.camerax86"
     minSdk = 29
     targetSdk = 37
-    versionCode = 1
-    versionName = "0.1.0"
+    versionCode = 2
+    versionName = "0.2.1"
   }
 
   buildTypes {
     release {
       isMinifyEnabled = false
+      // No release key yet. The debug key lets it install over earlier builds and keep their settings.
+      signingConfig = signingConfigs.getByName("debug")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }

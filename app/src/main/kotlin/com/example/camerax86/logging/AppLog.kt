@@ -62,7 +62,7 @@ object AppLog {
         cameraId: String? = null,
         settings: String? = null
     ) {
-        Log.println(level.priority, "camerax86/$tag", message)
+        Log.println(level.priority, "Camerax86/$tag", message)
         val row = ContentValues().apply {
             put("time", System.currentTimeMillis())
             put("level", level.ordinal)
@@ -117,7 +117,7 @@ object AppLog {
     /** Logging must never take the app down, so a broken or full database only reaches logcat. */
     private fun <T> withDb(block: (SQLiteDatabase) -> T): T? =
         runCatching { helper?.writableDatabase?.let(block) }
-            .onFailure { Log.e("camerax86/AppLog", "Log database failed", it) }
+            .onFailure { Log.e("Camerax86/AppLog", "Log database failed", it) }
             .getOrNull()
 }
 

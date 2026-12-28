@@ -57,12 +57,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.camerax86.R
 import com.example.camerax86.camera.CameraControls
+import com.example.camerax86.camera.Focus
+import com.example.camerax86.camera.FocusControl
 import com.example.camerax86.camera.ManualExposure
 import com.example.camerax86.camera.TemperatureRange
 import com.example.camerax86.camera.TintRange
 import com.example.camerax86.camera.WhiteBalance
 import com.example.camerax86.camera.WhiteBalanceControl
+import com.example.camerax86.camera.focusAtSlider
+import com.example.camerax86.camera.focusLabel
 import com.example.camerax86.camera.shutterLabel
+import com.example.camerax86.camera.sliderForFocus
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -80,13 +85,14 @@ private val ZoomTravel = 260.dp
 /** The controls have no background of their own, so this keeps them readable on a bright picture. */
 private val OnPicture = TextStyle(shadow = Shadow(Color.Black, Offset.Zero, blurRadius = 8f))
 
-private enum class Panel { EXPOSURE, WHITE_BALANCE }
+private enum class Panel { EXPOSURE, WHITE_BALANCE, FOCUS }
 
-/** Zoom, exposure and white balance, floating over the lower edge of the viewfinder. */
+/** Zoom, focus, exposure and white balance, floating over the lower edge of the viewfinder. */
 @Composable
 fun FloatingControls(camera: CameraControls, modifier: Modifier = Modifier) {
     var panel by remember(camera, camera.lens) { mutableStateOf<Panel?>(null) }
     val balance = camera.whiteBalance
+    val focus = camera.manualFocus
     fun toggle(which: Panel) {
         panel = if (panel == which) null else which
     }
@@ -94,6 +100,7 @@ fun FloatingControls(camera: CameraControls, modifier: Modifier = Modifier) {
         when (panel) {
             Panel.EXPOSURE -> ExposurePanel(camera, onDone = { panel = null })
             Panel.WHITE_BALANCE -> WhiteBalancePanel(balance, onDone = { panel = null })
+            Panel.FOCUS -> FocusPanel(focus, onDone = { panel = null })
             null -> Unit
         }
         Box(Modifier.fillMaxWidth()) {
@@ -118,16 +125,36 @@ fun FloatingControls(camera: CameraControls, modifier: Modifier = Modifier) {
             ZoomControl(camera, Modifier.align(Alignment.BottomCenter))
             val lens = camera.lens
             val manual = camera.manualExposure != null
-            if (lens != null && (lens.hasExposureCompensation || camera.isoRange != null)) PictureButton(
-                R.drawable.ic_exposure, "Exposure", if (manual) "M" else "AUTO", active = manual,
-                tapLabel = "Automatic exposure", holdLabel = "ISO and shutter speed",
-                onTap = {
-                    camera.resetExposure()
-                    if (panel == Panel.EXPOSURE) panel = null
-                },
-                onHold = { toggle(Panel.EXPOSURE) },
-                Modifier.align(Alignment.BottomEnd).padding(end = 12.dp)
-            )
+            Row(
+                Modifier.align(Alignment.BottomEnd).padding(end = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (focus.nearest != null) PictureButton(
+                    R.drawable.ic_focus, "Focus",
+                    when (focus.current) {
+                        Focus.Auto -> "AUTO"
+                        is Focus.Locked -> "LOCK"
+                        is Focus.Manual -> "M"
+                    },
+                    active = focus.current != Focus.Auto,
+                    tapLabel = "Automatic focus", holdLabel = "Focus distance",
+                    onTap = {
+                        camera.resetFocus()
+                        if (panel == Panel.FOCUS) panel = null
+                    },
+                    onHold = { toggle(Panel.FOCUS) },
+                    onDoubleTap = focus::lock
+                )
+                if (lens != null && (lens.hasExposureCompensation || camera.isoRange != null)) PictureButton(
+                    R.drawable.ic_exposure, "Exposure", if (manual) "M" else "AUTO", active = manual,
+                    tapLabel = "Automatic exposure", holdLabel = "ISO and shutter speed",
+                    onTap = {
+                        camera.resetExposure()
+                        if (panel == Panel.EXPOSURE) panel = null
+                    },
+                    onHold = { toggle(Panel.EXPOSURE) }
+                )
+            }
         }
     }
 }
@@ -231,7 +258,7 @@ private fun PictureButton(
     holdLabel: String,
     onTap: () -> Unit,
     onHold: () -> Unit,
-    modifier: Modifier,
+    modifier: Modifier = Modifier,
     onDoubleTap: (() -> Unit)? = null
 ) {
     val color = if (active) MaterialTheme.colorScheme.primary else Color.White
@@ -294,6 +321,29 @@ private fun WhiteBalancePanel(balance: WhiteBalanceControl, onDone: () -> Unit) 
             }
         } else {
             Text("This lens can only lock it: tap twice", color = Color.White, fontSize = 13.sp, style = OnPicture)
+        }
+        TextButton(onClick = onDone) { Text("Done", style = OnPicture) }
+    }
+}
+
+/** Follows automatic focus until the slider is moved, which holds it there. */
+@Composable
+private fun FocusPanel(focus: FocusControl, onDone: () -> Unit) {
+    val nearest = focus.nearest ?: return
+    var metered by remember(focus) { mutableStateOf(focus.metered()) }
+    LaunchedEffect(focus) {
+        while (true) {
+            metered = focus.metered() ?: metered
+            delay(300)
+        }
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        val distance = (focus.current as? Focus.Held)?.distance ?: metered ?: 0f
+        SliderRow("Focus", focusLabel(distance, nearest, focus.inMetres), sliderForFocus(distance, nearest), 0f..1f) {
+            focus.change(Focus.Manual(focusAtSlider(it, nearest)))
         }
         TextButton(onClick = onDone) { Text("Done", style = OnPicture) }
     }

@@ -22,6 +22,8 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.example.camerax86.camera.CameraControls
+import com.example.camerax86.camera.Focus
+import com.example.camerax86.camera.FocusControl
 import com.example.camerax86.camera.ManualExposure
 import com.example.camerax86.camera.UserMessage
 import com.example.camerax86.camera.WhiteBalanceControl
@@ -104,6 +106,9 @@ class VideoCamera(
     private val session: VideoSession = VideoSession(context, ::currentControls, ::onCameraLost, ::log)
     private val focus = VideoFocus(scope, session, hasManualExposure = { manualExposure != null }, ::log)
     override val whiteBalance: WhiteBalanceControl = WhiteBalanceControl(
+        scope, { lens }, { session.lastResult }, { session.applyControls() }, ::show, ::log
+    )
+    override val manualFocus: FocusControl = FocusControl(
         scope, { lens }, { session.lastResult }, { session.applyControls() }, ::show, ::log
     )
     private val planner = VideoPlanner(store, { caps }, ::bitrateFor)
@@ -276,6 +281,7 @@ class VideoCamera(
         manualChoice = null
         torch = false
         whiteBalance.reset()
+        manualFocus.reset()
     }
 
     private fun changeLensWhileRecording(to: LensCaps) {
@@ -527,7 +533,7 @@ class VideoCamera(
 
     private fun currentControls(): RequestControls = RequestControls(
         zoom, manualExposure, focus.point, focus.exposureLocked, torch, stabilisation, stockProcessing,
-        noiseReduction, whiteBalance
+        noiseReduction, whiteBalance, manualFocus
     )
 
     override fun changeZoom(ratio: Float) {
@@ -550,13 +556,18 @@ class VideoCamera(
         if (activeLock != null) unlock() else session.applyControls()
     }
 
+    override fun resetFocus() {
+        manualFocus.automatic()
+        unlock()
+    }
+
     override fun focusAt(x: Float, y: Float) = startFocus(x, y, lock = false)
 
     override fun lockAt(x: Float, y: Float) = startFocus(x, y, lock = true)
 
     private fun startFocus(x: Float, y: Float, lock: Boolean): Boolean {
         val view = textureView?.takeIf { it.width > 0 && it.height > 0 } ?: return false
-        val lens = lens ?: return false
+        val lens = manualFocus.forTaps(lens ?: return false)
         if (!session.isStreaming) return false
         val label = lens.lockLabel
         if (lock && label == null) {
@@ -564,7 +575,7 @@ class VideoCamera(
             return false
         }
         if (!lens.canFocus && !lens.canMeterExposure) {
-            show("This lens has fixed focus")
+            show(if (manualFocus.current == Focus.Auto) "This lens has fixed focus" else "Focus is held")
             return false
         }
         focus.start(lens, x / view.width to y / view.height, label.takeIf { lock })
@@ -573,7 +584,7 @@ class VideoCamera(
     }
 
     private fun renewLock() {
-        lens?.let(focus::renewLock)
+        lens?.let { focus.renewLock(manualFocus.forTaps(it)) }
     }
 
     override fun unlock() = focus.release(lens)
@@ -886,6 +897,6 @@ class VideoCamera(
         "stock=$stockProcessing", "nr=$noiseReduction", "profile=${profile.id}",
         "reduced=${reducedEffects.joinToString("+") { it.key }.ifEmpty { "none" }}", "stabilisation=$stabilisation", "torch=$torch",
         "mirror=${settings.mirror && canMirror}",
-        "zoom=%.2f".format(zoom), "exposure=${manualExposure ?: "auto"}", "wb=${whiteBalance.current}", "lock=${activeLock ?: "none"}"
+        "zoom=%.2f".format(zoom), "exposure=${manualExposure ?: "auto"}", "wb=${whiteBalance.current}", "focus=${manualFocus.current}", "lock=${activeLock ?: "none"}"
     ).joinToString(" ")
 }

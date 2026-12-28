@@ -1,18 +1,18 @@
 <p align="center">
-  <img src="art/icon.svg" width="128" alt="camerax86 icon: a camera">
+  <img src="art/icon.svg" width="128" alt="Camerax86 icon: a camera">
 </p>
 
-# camerax86
+# Camerax86
 
 An optimistic project to improve the camera experience on my humble Android phone.
 
 A photo and video app that asks each lens what it can really do and only shows those controls.
-It's an early version (0.1.0), and the interface is still temporary.
+It's an early version (0.2.1), and the interface is still temporary.
 
 - **Photo**: JPEG, PNG or DNG at the lens's largest size, flash, timer, grid, mirrored selfies
 - **Video**: 2K, 1080p and 720p at 30 fps, in H.264, HEVC, AV1 or MPEG-4, with adjustable bitrate, mirrored selfies and
   switching lenses while recording
-- **Both**: tap to focus, hold to lock, zoom, manual ISO and shutter speed, white balance, noise reduction, accent colours,
+- **Both**: tap to focus, hold to lock, zoom, manual focus, ISO and shutter speed, white balance, noise reduction, accent colours,
   in-app logs
 
 ## Build
@@ -25,7 +25,7 @@ You need the Android SDK (API 37) and a phone with Android 10 or newer.
 ```
 
 The offline build works once Gradle has downloaded everything. If it can't find the SDK, set
-`ANDROID_HOME`. Photos are saved in `Pictures/camerax86` and videos in `Movies/camerax86`.
+`ANDROID_HOME`. Photos and videos are saved in `DCIM/camerax86`.
 
 ## Structure
 

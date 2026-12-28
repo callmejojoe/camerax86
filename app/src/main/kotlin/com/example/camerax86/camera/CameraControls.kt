@@ -34,6 +34,7 @@ interface CameraControls {
     /** "AE/AF LOCK" or similar while locked, otherwise null. */
     val activeLock: String?
     val whiteBalance: WhiteBalanceControl
+    val manualFocus: FocusControl
     val message: UserMessage?
 
     fun dismissMessage()
@@ -43,6 +44,8 @@ interface CameraControls {
     fun changeManualExposure(exposure: ManualExposure)
     /** Exposure compensation, ISO and shutter all back to automatic. */
     fun resetExposure()
+    /** Also releases a lock on the picture. */
+    fun resetFocus()
     /** Focuses and meters at a point in the viewfinder. False if this lens can do neither. */
     fun focusAt(x: Float, y: Float): Boolean
     /** Like [focusAt], but holds the result until [unlock]. */

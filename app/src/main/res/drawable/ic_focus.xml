@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Corners around a dot, for focus -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4,8.5 V4 H8.5 M15.5,4 H20 V8.5 M20,15.5 V20 H15.5 M8.5,20 H4 V15.5" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,8.8 a3.2,3.2 0 1 0 0.001,0 z" />
+</vector>

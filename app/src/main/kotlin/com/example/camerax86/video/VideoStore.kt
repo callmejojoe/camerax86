@@ -106,7 +106,7 @@ class VideoStore(private val context: Context) {
     }
 
     companion object {
-        /** Movies rather than Pictures, because Android 10 refuses videos there. */
-        const val FOLDER = "Movies/camerax86"
+        /** The same as for photos. DCIM takes both, also on Android 10. */
+        const val FOLDER = "DCIM/camerax86"
     }
 }

@@ -9,6 +9,7 @@ import android.os.Build
 import android.util.Size
 import android.view.Surface
 import androidx.camera.core.CameraSelector
+import com.example.camerax86.camera.FocusControl
 import com.example.camerax86.camera.ManualExposure
 import com.example.camerax86.camera.NoiseReduction
 import com.example.camerax86.camera.RequestOptions
@@ -29,7 +30,8 @@ class RequestControls(
     val stockProcessing: Boolean,
     /** Null to leave it to the camera. */
     val noiseReduction: NoiseReduction?,
-    val whiteBalance: WhiteBalanceControl
+    val whiteBalance: WhiteBalanceControl,
+    val manualFocus: FocusControl
 )
 
 fun buildVideoRequest(
@@ -60,9 +62,10 @@ fun buildVideoRequest(
     if (lens.hasExposureCompensation) request.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, 0)
     if (lens.canLockExposure) request.set(CaptureRequest.CONTROL_AE_LOCK, controls.exposureLocked)
 
-    controls.whiteBalance.addTo(object : RequestOptions {
+    val options = object : RequestOptions {
         override fun <T : Any> set(key: CaptureRequest.Key<T>, value: T) = request.set(key, value)
-    })
+    }
+    controls.whiteBalance.addTo(options)
 
     if (caps.hasZoomRatio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         request.set(CaptureRequest.CONTROL_ZOOM_RATIO, controls.zoom)
@@ -81,6 +84,7 @@ fun buildVideoRequest(
     } else if (caps.hasContinuousFocus) {
         request.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
     }
+    controls.manualFocus.addTo(options) // last, so it wins over the modes above
 
     if (caps.hasTorch) request.set(
         CaptureRequest.FLASH_MODE,
