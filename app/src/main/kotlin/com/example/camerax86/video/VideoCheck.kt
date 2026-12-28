@@ -12,9 +12,13 @@ class VideoCheck(
     val conclusive: Boolean
 )
 
-/** @param drawn what the GPU handed to the recorder */
+/**
+ * @param drawn what the GPU handed to the recorder
+ * @param heavyLook whether it had expensive effects to draw, which can be what made it slow
+ */
 fun checkVideo(
-    plan: RecordPlan, info: VideoInfo, sensorFps: Double, drawn: FrameCount, gpuError: Throwable?, cameraBroke: Boolean
+    plan: RecordPlan, info: VideoInfo, sensorFps: Double, drawn: FrameCount, gpuError: Throwable?, cameraBroke: Boolean,
+    heavyLook: Boolean = false
 ): VideoCheck {
     val option = plan.option
     val sizeFits = maxOf(info.width, info.height) == maxOf(option.width, option.height) &&
@@ -38,9 +42,9 @@ fun checkVideo(
             cameraBroke -> "the camera failed while recording"
             !sizeFits -> "saved ${info.width}x${info.height}"
             !info.mimeType.equals(plan.codec.mimeType, ignoreCase = true) -> "saved ${info.mimeType}"
-            slow -> "only %.1f fps".format(info.fps)
+            slow && !heavyLook -> "only %.1f fps".format(info.fps)
             else -> null
         },
-        conclusive = longEnough
+        conclusive = longEnough && !slow
     )
 }

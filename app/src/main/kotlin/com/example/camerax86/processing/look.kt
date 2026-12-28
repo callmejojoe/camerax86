@@ -69,6 +69,14 @@ class Look private constructor(private val changed: Map<LookProperty, Float>) {
     }
 }
 
+/** What costs the graphics chip the most, the worst first: these look at many pixels to draw one. */
+private val ExpensiveEffects = listOf(LookProperty.SHARPNESS, LookProperty.CLARITY)
+
+/** The expensive effects this look uses, in the order to give them up. */
+val Look.expensiveEffects get() = ExpensiveEffects.filter { this[it] != it.neutral }
+
+fun Look.without(effects: Set<LookProperty>) = effects.fold(this) { look, it -> look.with(it, it.neutral) }
+
 /** The look in the shader's own terms, by the name of each uniform. */
 fun Look.uniforms(): Map<String, FloatArray> {
     fun part(property: LookProperty) = this[property] / 100

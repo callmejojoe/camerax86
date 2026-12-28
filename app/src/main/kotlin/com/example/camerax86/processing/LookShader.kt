@@ -100,7 +100,7 @@ vec3 applyLook(vec3 color) {
 
 private const val FRAGMENT_SHADER = """
 uniform sampler2D surroundings;
-uniform vec4 area;   // where this piece lies in the whole picture: offset and size
+uniform mat4 around; // from the drawn area to the surroundings
 uniform vec2 across; // the sharpening radius, in the texture
 uniform vec2 down;
 uniform vec2 detail; // clarity, sharpness
@@ -118,7 +118,7 @@ void main() {
         extra += detail.y * (light - (light * 4.0 + sides * 2.0 + corners) / 16.0);
     }
     if (detail.x != 0.0) {
-        float difference = light - texture2D(surroundings, area.xy + area.zw * place).r;
+        float difference = light - texture2D(surroundings, (around * vec4(place, 0.0, 1.0)).xy).r;
         // Gentle at strong edges, which would get halos, and at both ends, which would clip.
         extra += detail.x * difference / (1.0 + 4.0 * abs(difference)) * 4.0 * light * (1.0 - light);
     }
@@ -226,12 +226,12 @@ class LookShader(private val target: Int) {
     /**
      * @param matrix from the corners of the output to those of the texture
      * @param scale how large a pixel of the photo is in the output, below 1 for the viewfinder
-     * @param area where the output lies in the whole picture: x, y, width and height, from 0 to 1
+     * @param around from the corners of the output to those of what [readSurroundings] drew
      * @param framebuffer where to draw, 0 for the current window
      */
     fun draw(
         texture: Int, matrix: FloatArray, look: Look, width: Int, height: Int, scale: Float,
-        area: FloatArray = WHOLE, framebuffer: Int = 0
+        around: FloatArray = UNCHANGED, framebuffer: Int = 0
     ) {
         if (look.isNeutral) {
             copy.use()
@@ -248,7 +248,7 @@ class LookShader(private val target: Int) {
         }
         val radius = look[LookProperty.SHARPNESS_RADIUS] * scale
         main.set("transform", *matrix)
-        main.set("area", *area)
+        main.set("around", *around)
         main.set("across", matrix[0] / width * radius, matrix[1] / width * radius)
         main.set("down", matrix[4] / height * radius, matrix[5] / height * radius)
         if (needsSurroundings(look)) {
@@ -259,9 +259,5 @@ class LookShader(private val target: Int) {
         GLES20.glBindTexture(target, texture)
         main.drawInto(framebuffer, width, height)
         checkGl("draw")
-    }
-
-    private companion object {
-        val WHOLE = floatArrayOf(0f, 0f, 1f, 1f)
     }
 }

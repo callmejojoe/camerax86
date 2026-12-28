@@ -38,7 +38,7 @@ import com.example.camerax86.processing.LookProperty
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Takes the place of the shutter row, so the viewfinder stays in sight. The volume keys still take photos. */
+/** Takes the place of the shutter row, so the viewfinder stays in sight. The volume keys still work. */
 @Composable
 fun LookEditor(look: Look, onChange: (Look) -> Unit, onDone: () -> Unit) {
     var group by rememberSaveable { mutableStateOf(LookGroup.TONE) }
@@ -68,7 +68,7 @@ fun LookEditor(look: Look, onChange: (Look) -> Unit, onDone: () -> Unit) {
                     PropertyRow(property, look[property]) { onChange(look.with(property, it)) }
                 }
                 if (group == LookGroup.DETAIL) Text(
-                    "Sharpness is measured in photo pixels, so the viewfinder barely shows it.",
+                    "Sharpness is measured in pixels of the photo or video, so the viewfinder barely shows it.",
                     Modifier.padding(vertical = 8.dp), DimmedWhite, fontSize = 12.sp
                 )
             }

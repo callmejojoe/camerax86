@@ -65,11 +65,7 @@ private fun Look.draw(photo: Bitmap, tiles: List<Tile>): Bitmap {
         // Bitmaps and OpenGL count rows from opposite ends, but that cancels out on the way back.
         shader.draw(
             source, tile.within(around), this, tile.width, tile.height, scale = 1f,
-            area = floatArrayOf(
-                tile.x.toFloat() / photo.width, tile.y.toFloat() / photo.height,
-                tile.width.toFloat() / photo.width, tile.height.toFloat() / photo.height
-            ),
-            framebuffer = output.framebuffer
+            around = tile.within(Tile(0, 0, photo.width, photo.height)), framebuffer = output.framebuffer
         )
         pixels.clear()
         GLES20.glReadPixels(

@@ -8,6 +8,28 @@ data class FrameCount(val frames: Int = 0, val missed: Int = 0, val time: Long =
         if (time <= earlier.time) 0.0 else (frames - earlier.frames) * 1e9 / (time - earlier.time)
 }
 
+/** Needs to be asked regularly whether the video keeps up with [fps]. */
+class FpsGuard(private val fps: Int) {
+    private var before: FrameCount? = null
+    private var slowInARow = 0
+
+    /**
+     * True once it was too slow twice in a row, since a single hiccup is normal when a recording
+     * starts. After that it begins afresh, so whatever was done about it gets time to help.
+     */
+    fun isTooSlow(now: FrameCount): Boolean {
+        val earlier = before
+        before = now
+        // No new frames at all means that the camera is being changed.
+        val measurable = earlier != null && earlier.frames > 0 && now.time > earlier.time
+        slowInARow = if (measurable && now.fpsSince(earlier) < fps * 0.95) slowInARow + 1 else 0
+        if (slowInARow < 2) return false
+        before = null
+        slowInARow = 0
+        return true
+    }
+}
+
 /**
  * Gives every frame of one recording its time on the recorder's clock, which sound uses too, and
  * notices when the camera left some out. Free of Android calls so it can be unit tested.

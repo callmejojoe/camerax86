@@ -139,7 +139,8 @@ fun CameraScreen(
 
     val isVideo = mode == CaptureMode.VIDEO
     val controls: CameraControls = if (isVideo) video else camera
-    val editingLook = editing && !isVideo && camera.profile.id == CustomProfile.id
+    val profile = if (isVideo) video.profile else camera.profile
+    val editingLook = editing && profile.id == CustomProfile.id
     BackHandler(editingLook) { editing = false }
     val size = if (isVideo) video.option?.let { Size(it.width, it.height) } else camera.photoSize
     val ratio = if (size == null) 3f / 4f
@@ -148,10 +149,11 @@ fun CameraScreen(
         ratio,
         Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding(),
         top = {
-            if (isVideo) VideoBar(video, onOpen = { sheet = it }) else SettingsBar(camera, onOpen = {
+            val open = { opened: Sheet ->
                 editing = false
-                sheet = it
-            })
+                sheet = opened
+            }
+            if (isVideo) VideoBar(video, open) else SettingsBar(camera, open)
         },
         finder = {
             Viewfinder(
@@ -219,18 +221,15 @@ fun CameraScreen(
         cancelCountdown()
         onOpenLogs()
     }
+    val editLook = {
+        sheet = null
+        editing = true
+    }
     when (sheet) {
         Sheet.RESOLUTION -> ResolutionSheet(camera, onDismiss = { sheet = null })
-        Sheet.SETTINGS -> SettingsSheet(
-            camera,
-            onEditLook = {
-                sheet = null
-                editing = true
-            },
-            openLogs, onDismiss = { sheet = null }
-        )
+        Sheet.SETTINGS -> SettingsSheet(camera, editLook, openLogs, onDismiss = { sheet = null })
         Sheet.VIDEO_SIZE -> VideoSizeSheet(video, onDismiss = { sheet = null })
-        Sheet.VIDEO_SETTINGS -> VideoSettingsSheet(video, camera, openLogs, onDismiss = { sheet = null })
+        Sheet.VIDEO_SETTINGS -> VideoSettingsSheet(video, camera, editLook, openLogs, onDismiss = { sheet = null })
         null -> Unit
     }
 }

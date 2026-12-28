@@ -58,6 +58,34 @@ class FrameTimesTest {
         assertEquals(0, slower.count.missed)
     }
 
+    /** Asks every two seconds, as in the app, and returns what it says each time. */
+    private fun guarded(vararg fps: Int): List<Boolean> {
+        val guard = FpsGuard(30)
+        var count = FrameCount(1, 0, 1)
+        guard.isTooSlow(count)
+        return fps.map {
+            count = FrameCount(count.frames + it * 2, 0, count.time + 2_000_000_000)
+            guard.isTooSlow(count)
+        }
+    }
+
+    @Test
+    fun onlyLastingSlownessCounts() {
+        assertEquals(listOf(false, false, false), guarded(30, 29, 30))
+        assertEquals("a hiccup", listOf(false, false, false, false), guarded(30, 20, 30, 20))
+        assertEquals(listOf(false, true), guarded(25, 25))
+        assertEquals("time to recover", listOf(false, true, false, false, true), guarded(20, 20, 20, 20, 20))
+    }
+
+    @Test
+    fun aCameraThatIsBeingChangedIsNotSlow() {
+        val guard = FpsGuard(30)
+        guard.isTooSlow(FrameCount(100, 0, 9_000_000_000))
+        assertEquals(false, guard.isTooSlow(FrameCount()))
+        assertEquals(false, guard.isTooSlow(FrameCount(10, 0, 5_000_000_000)))
+        assertEquals(false, guard.isTooSlow(FrameCount(10, 0, 5_000_000_000)))
+    }
+
     @Test
     fun fpsBetweenTwoMoments() {
         val before = FrameCount(100, 0, 1_000_000_000)

@@ -16,8 +16,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import com.example.camerax86.camera.CameraControls
 import com.example.camerax86.camera.ManualExposure
 import com.example.camerax86.camera.UserMessage
@@ -31,6 +33,12 @@ import com.example.camerax86.capabilities.readVideoCaps
 import com.example.camerax86.logging.AppLog
 import com.example.camerax86.logging.LogLevel
 import com.example.camerax86.logging.describeVideoModes
+import com.example.camerax86.processing.Look
+import com.example.camerax86.processing.LookProperty
+import com.example.camerax86.processing.NoProfile
+import com.example.camerax86.processing.ProcessingProfile
+import com.example.camerax86.processing.expensiveEffects
+import com.example.camerax86.processing.without
 import com.example.camerax86.settings.VideoSettings
 import com.example.camerax86.settings.VideoSettingsStore
 import java.io.IOException
@@ -52,8 +60,16 @@ private const val RESERVED_BYTES = 200_000_000L
  *
  * [sync] brings the camera in line with what is wanted right now, so everything that changes the
  * situation (surface, lens, size, app going away) just calls it.
+ *
+ * @param selectedProfile the one photo mode uses too, as Compose state
+ * @param selectedLook what it does to the picture
  */
-class VideoCamera(private val context: Context, private val onSaved: () -> Unit) : CameraControls {
+class VideoCamera(
+    private val context: Context,
+    private val selectedProfile: () -> ProcessingProfile,
+    private val selectedLook: () -> Look,
+    private val onSaved: () -> Unit
+) : CameraControls {
     private val power = context.getSystemService(PowerManager::class.java)
     private val store = VideoSettingsStore(context)
     private val videos = VideoStore(context)
@@ -73,6 +89,9 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
     var torch by mutableStateOf(false)
         private set
     var freeBytes by mutableLongStateOf(0)
+        private set
+    /** Effects that are off because the phone couldn't keep up with them. */
+    var reducedEffects by mutableStateOf(emptySet<LookProperty>())
         private set
     private var caps by mutableStateOf<VideoCaps?>(null)
     private var manualChoice by mutableStateOf<ManualExposure?>(null)
@@ -109,6 +128,8 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
     val bitrates get() = caps.bitratesFor(codec)
     val bitrate: Int get() = option?.let { bitrateFor(it, codec) } ?: 0
     val stockProcessing get() = settings.stockProcessing || lens?.canTurnOffProcessing != true
+    val profile get() = if (stockProcessing) NoProfile else selectedProfile()
+    private val wantedLook get() = if (stockProcessing) Look() else selectedLook()
     val canStabilise get() = caps?.canStabilise == true
     val hasTorch get() = caps?.hasTorch == true
     val failedCount get() = planner.failedCount
@@ -125,6 +146,7 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
     private var gpu: GpuPath? = null
     private var recording: Recording? = null
     private var ticker: Job? = null
+    private var fpsWatcher: Job? = null
 
     private val rotationListener = object : OrientationEventListener(context) {
         override fun onOrientationChanged(orientation: Int) {
@@ -143,7 +165,18 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
 
     // Setup
 
-    fun start(owner: LifecycleOwner) = owner.lifecycle.addObserver(object : DefaultLifecycleObserver {
+    fun start(owner: LifecycleOwner) {
+        owner.lifecycle.addObserver(lifecycleObserver)
+        owner.lifecycleScope.launch {
+            // Another choice of effects deserves another try. Other sliders don't cost anything.
+            snapshotFlow { wantedLook.expensiveEffects }.collect { reducedEffects = emptySet() }
+        }
+        owner.lifecycleScope.launch {
+            snapshotFlow { Triple(wantedLook, reducedEffects, option) }.collect { gpu?.let(::showLook) }
+        }
+    }
+
+    private val lifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
             started = true
             rotationListener.enable()
@@ -163,7 +196,7 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
             power.removeThermalStatusListener(thermalListener)
             requestSync()
         }
-    })
+    }
 
     fun attachTo(view: TextureView) {
         textureView = view
@@ -275,8 +308,36 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
             gpu.showOn(want.texture)
             gpu.inputFor(want.input)
         }
+        reducedEffects = emptySet()
+        showLook(gpu)
         session.startStream(device, want, input)
         renewLock()
+        fpsWatcher?.cancel()
+        fpsWatcher = scope.launch { watchFps(gpu, want.fps?.upper ?: 30) }
+    }
+
+    private fun showLook(gpu: GpuPath) {
+        gpu.look = wantedLook.without(reducedEffects)
+        option?.let { gpu.videoLength = maxOf(it.width, it.height) }
+    }
+
+    /** Gives up one expensive effect after another for as long as the phone can't keep up. */
+    private suspend fun watchFps(gpu: GpuPath, fps: Int) {
+        val guard = FpsGuard(fps)
+        var reported = false
+        while (true) {
+            delay(2000)
+            if (!guard.isTooSlow(gpu.drawn)) continue
+            val effect = (wantedLook.expensiveEffects - reducedEffects).firstOrNull()
+            if (effect == null) {
+                if (!reported) log(LogLevel.WARN, "Effects", "Below $fps fps, with no expensive effect to turn off")
+                reported = true
+                continue
+            }
+            reducedEffects += effect
+            log(LogLevel.WARN, "Effects", "Below $fps fps, so ${effect.label} is off now")
+            show("${effect.label} turned off to keep $fps fps")
+        }
     }
 
     private fun newGpu(): GpuPath {
@@ -300,6 +361,7 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
 
     /** Closes everything, in the order it depends on each other. */
     private suspend fun shutDown() {
+        fpsWatcher?.cancel()
         session.close()
         val old = gpu ?: return
         gpu = null
@@ -619,7 +681,10 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
 
     private fun verify(ended: Recording, info: VideoInfo, drawn: FrameCount, cameraBroke: Boolean) {
         val plan = ended.plan
-        val check = checkVideo(plan, info, ended.watcher.sensorFps, drawn, ended.gpu.error, cameraBroke)
+        val check = checkVideo(
+            plan, info, ended.watcher.sensorFps, drawn, ended.gpu.error, cameraBroke,
+            heavyLook = wantedLook.expensiveEffects.isNotEmpty()
+        )
         log(if (check.suspicious) LogLevel.WARN else LogLevel.INFO, "Verify", check.report)
         if (check.problem != null) planFailed(plan, check.problem) else if (check.conclusive) planWorked(plan)
     }
@@ -712,7 +777,8 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
 
     private fun describeSettings() = listOf(
         "video=${option?.key}", "codec=${codec.label}", "bitrate=${mbpsLabel(bitrate)}", "mic=$hasMic",
-        "stock=$stockProcessing", "stabilise=${settings.stabilise && canStabilise}", "torch=$torch",
+        "stock=$stockProcessing", "profile=${profile.id}",
+        "reduced=${reducedEffects.joinToString("+") { it.key }.ifEmpty { "none" }}", "stabilise=${settings.stabilise && canStabilise}", "torch=$torch",
         "zoom=%.2f".format(zoom), "exposure=${manualExposure ?: "auto"}", "lock=${activeLock ?: "none"}"
     ).joinToString(" ")
 }

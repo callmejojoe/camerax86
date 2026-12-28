@@ -21,10 +21,10 @@ import com.example.camerax86.settings.presetNameProblem
 
 private enum class PresetDialog { SAVE, REPLACE_CUSTOM, RENAME, DELETE }
 
-/** What can be done with the selected profile. Nothing for the built-in ones, except Custom. */
+/** What can be done with the selected profile, in both modes. Nothing for the built-in ones, except Custom. */
 @Composable
 fun PresetActions(camera: PhotoCamera, onEditLook: () -> Unit) {
-    val profile = camera.profile
+    val profile = camera.selectedProfile
     var dialog by rememberSaveable { mutableStateOf<PresetDialog?>(null) }
     val close = { dialog = null }
     val editInCustom = {
@@ -70,7 +70,7 @@ fun PresetActions(camera: PhotoCamera, onEditLook: () -> Unit) {
         PresetDialog.DELETE -> AlertDialog(
             onDismissRequest = close,
             title = { Text("Delete ${profile.label}?") },
-            text = { Text("Photos you already took with it stay as they are.") },
+            text = { Text("Photos and videos you already took with it stay as they are.") },
             confirmButton = {
                 TextButton(onClick = {
                     close()

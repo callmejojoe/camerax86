@@ -23,7 +23,12 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val camera by lazy { PhotoCamera(this) }
-    private val video by lazy { VideoCamera(this, onSaved = camera.gallery::refresh) }
+    private val video by lazy {
+        VideoCamera(
+            this, selectedProfile = { camera.selectedProfile }, selectedLook = { camera.selectedLook },
+            onSaved = camera.gallery::refresh
+        )
+    }
 
     /** Set by the camera screen while the volume buttons should act as the shutter. */
     private var onShutterKey: (() -> Unit)? = null

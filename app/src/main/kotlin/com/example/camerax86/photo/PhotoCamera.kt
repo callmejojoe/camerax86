@@ -152,12 +152,16 @@ class PhotoCamera(private val context: Context) : CameraControls {
     val flash get() = settings.flash.takeIf { it in lens?.flashModes.orEmpty() } ?: FlashMode.OFF
     val stockProcessing get() = settings.stockProcessing || lens?.canTurnOffProcessing != true
     val profile
-        get() = if (stockProcessing) NoProfile else profileWithId(settings.profileId, profiles)
+        get() = if (stockProcessing) NoProfile else selectedProfile
+    /** The one picked for photo and video, each of which only uses it without stock processing. */
+    val selectedProfile get() = profileWithId(settings.profileId, profiles)
     /** The built-in ones, then the user's own. */
     val profiles get() = ProcessingProfiles + presets
     /** What the profile does to the picture, with the sliders' values if it is the custom one. */
-    private val look: Look?
-        get() = if (profile.id == CustomProfile.id) settings.look else profile.look
+    private val look: Look? get() = lookOf(profile)
+    val selectedLook get() = lookOf(selectedProfile) ?: Look()
+    private fun lookOf(profile: ProcessingProfile) =
+        if (profile.id == CustomProfile.id) settings.look else profile.look
     /** Only the largest, which comes first. If it turns out not to work, the next one takes over. */
     val photoSizes get() = lens?.sizesFor(format).orEmpty().take(1)
     // Every size the lens reports, not offered for now:
@@ -419,8 +423,8 @@ class PhotoCamera(private val context: Context) : CameraControls {
             settings = new
             imageCapture?.flashMode = flash.cameraX
             previewEffect.look = look ?: Look()
-            // While a camera change is unproven, onFirstFrame() saves instead.
-            if (workingSettings?.needsRebind(new) == false) store.save(new)
+            // While a camera change is unproven, onFirstFrame() saves instead. Video mode has none.
+            if (released || workingSettings?.needsRebind(new) == false) store.save(new)
             return
         }
         // Rebinding now would abort the photo that is being taken.

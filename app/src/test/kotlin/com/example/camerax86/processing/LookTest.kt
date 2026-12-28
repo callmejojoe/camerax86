@@ -35,6 +35,18 @@ class LookTest {
     }
 
     @Test
+    fun expensiveEffectsAreGivenUpWithoutTouchingTheRest() {
+        assertEquals(listOf(LookProperty.SHARPNESS, LookProperty.CLARITY), everything.expensiveEffects)
+        assertEquals(emptyList<LookProperty>(), Look(LookProperty.CONTRAST to 20f).expensiveEffects)
+        val less = everything.without(setOf(LookProperty.SHARPNESS))
+        assertEquals(listOf(LookProperty.CLARITY), less.expensiveEffects)
+        for (property in LookProperty.entries - LookProperty.SHARPNESS) {
+            assertEquals(everything[property], less[property])
+        }
+        assertEquals(everything, everything.without(emptySet()))
+    }
+
+    @Test
     fun valuesStayInRange() = assertEquals(2f, Look(LookProperty.EXPOSURE to 9f)[LookProperty.EXPOSURE])
 
     @Test

@@ -13,6 +13,7 @@ import com.example.camerax86.processing.Egl
 import com.example.camerax86.processing.FLIPPED
 import com.example.camerax86.processing.Look
 import com.example.camerax86.processing.LookShader
+import com.example.camerax86.processing.UNCHANGED
 import com.example.camerax86.processing.createTexture
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
@@ -21,7 +22,8 @@ import kotlin.math.abs
 
 /**
  * Every frame in video mode goes through here: the camera draws on an OpenGL texture, which is then
- * drawn on the recorder's surface and in the viewfinder. Scales if the sizes differ.
+ * drawn on the recorder's surface and in the viewfinder, both with the same [look]. Scales if the
+ * sizes differ.
  *
  * The three ends are independent. A recorder can come and go while the camera keeps running, and the
  * camera can change while the recorder keeps running.
@@ -43,6 +45,13 @@ class GpuPath(private val onError: () -> Unit) {
         private set
     /** Of the current recording, until [disconnect]. */
     val count get() = recording?.times?.count ?: FrameCount()
+    /** Everything that came from the current camera, recorded or not. */
+    @Volatile var drawn = FrameCount()
+        private set
+    /** Can change at any time: the next frame has it. */
+    @Volatile var look = Look()
+    /** The long side of the video in pixels, while not recording. Sharpening is measured in those. */
+    @Volatile var videoLength = 1920
     val ageMs get() = SystemClock.elapsedRealtime() - createdAt
 
     private class Recording(val window: EGLSurface, val size: Size, val times: FrameTimes)
@@ -57,11 +66,10 @@ class GpuPath(private val onError: () -> Unit) {
     private var name = 0
     private var camera: SurfaceTexture? = null
     private var input: Surface? = null
-    private var inputLength = 1
+    private var inputSize = Size(1, 1)
     private var viewfinder: Pair<SurfaceTexture, EGLSurface>? = null
     private var feeding = false
     private var lastTime = 0L
-    private val look = Look()
     private val upright = FloatArray(16)
 
     init {
@@ -95,7 +103,8 @@ class GpuPath(private val onError: () -> Unit) {
      */
     fun inputFor(size: Size): Surface = onThread {
         camera?.setDefaultBufferSize(size.width, size.height)
-        inputLength = maxOf(size.width, size.height)
+        inputSize = size
+        drawn = FrameCount()
         recording?.times?.cameraChanged()
         input ?: throw IllegalStateException("Released")
     }
@@ -121,30 +130,37 @@ class GpuPath(private val onError: () -> Unit) {
         val time = camera.timestamp
         if (time == lastTime) return
         lastTime = time
+        drawn = FrameCount(drawn.frames + 1, time = time)
+        val look = look // the same for both, even if it changes while this draws
+        // Once for both, in the camera's own orientation, since they are turned differently.
+        shader?.apply {
+            if (needsSurroundings(look)) readSurroundings(name, UNCHANGED, inputSize.width, inputSize.height)
+        }
         // The recorder first, since a late frame matters less in the viewfinder.
-        recording?.takeIf { feeding }?.let { record(it, time) }
-        viewfinder?.let { (_, window) -> show(camera, window) }
+        recording?.takeIf { feeding }?.let { record(it, time, look) }
+        viewfinder?.let { (_, window) -> show(camera, window, look) }
     }
 
     /**
      * Copies the frame as it lies in memory and leaves out the texture's own matrix, because that
      * turns the frame upright for a screen. The recorder marks the rotation in the file instead.
      */
-    private fun record(to: Recording, time: Long) {
+    private fun record(to: Recording, time: Long, look: Look) {
         val egl = egl ?: return
         val recorderTime = to.times.next(time) ?: return
         egl.makeCurrent(to.window)
-        shader?.draw(name, FLIPPED, look, to.size.width, to.size.height, scale = 1f)
+        shader?.draw(name, FLIPPED, look, to.size.width, to.size.height, scale = 1f, around = FLIPPED)
         egl.record(to.window, recorderTime)
     }
 
-    private fun show(camera: SurfaceTexture, window: EGLSurface) {
+    private fun show(camera: SurfaceTexture, window: EGLSurface, look: Look) {
         val egl = egl ?: return
         egl.makeCurrent(window)
         val size = egl.sizeOf(window)
         camera.getTransformMatrix(upright) // also mirrors the front camera
-        val scale = maxOf(size.width, size.height).toFloat() / inputLength
-        shader?.draw(name, upright, look, size.width, size.height, scale)
+        val length = recording?.size?.let { maxOf(it.width, it.height) } ?: videoLength
+        val scale = maxOf(size.width, size.height).toFloat() / length
+        shader?.draw(name, upright, look, size.width, size.height, scale, around = upright)
         egl.show(window)
     }
 

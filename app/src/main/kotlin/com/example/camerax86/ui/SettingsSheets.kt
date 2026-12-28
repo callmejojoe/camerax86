@@ -24,23 +24,15 @@ fun SettingsSheet(
     camera: PhotoCamera, onEditLook: () -> Unit, onOpenLogs: () -> Unit, onDismiss: () -> Unit
 ) {
     val settings = camera.settings
-    // Not dimmed while a profile can be picked, so its colours can be judged in the viewfinder.
-    val scrim = if (camera.stockProcessing) BottomSheetDefaults.ScrimColor else Color.Transparent
-    ModalBottomSheet(onDismissRequest = onDismiss, scrimColor = scrim) {
+    ModalBottomSheet(onDismissRequest = onDismiss, scrimColor = scrimFor(camera.stockProcessing)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
             ChipRow("Format", camera.formats, camera.format, { it.name }) {
                 camera.update(settings.copy(format = it))
             }
             
             if (camera.lens?.canTurnOffProcessing == true) {
-                SwitchRow("Stock processing", camera.stockProcessing) {
+                ProcessingRows(camera, camera.stockProcessing, onEditLook) {
                     camera.update(settings.copy(stockProcessing = it))
-                }
-                if (!camera.stockProcessing) {
-                    ProfileRow(camera.profiles, camera.profile) {
-                        camera.update(settings.copy(profileId = it.id))
-                    }
-                    PresetActions(camera, onEditLook)
                 }
             }
             if (camera.canMirror) {
@@ -58,9 +50,11 @@ fun SettingsSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VideoSettingsSheet(video: VideoCamera, camera: PhotoCamera, onOpenLogs: () -> Unit, onDismiss: () -> Unit) {
+fun VideoSettingsSheet(
+    video: VideoCamera, camera: PhotoCamera, onEditLook: () -> Unit, onOpenLogs: () -> Unit, onDismiss: () -> Unit
+) {
     val settings = video.settings
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = onDismiss, scrimColor = scrimFor(video.stockProcessing)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
             ChipRow("Codec", video.codecs, video.codec, { it.label }, video::selectCodec)
             BitrateRow(video.bitrates, video.bitrate, video::selectBitrate)
@@ -74,9 +68,13 @@ fun VideoSettingsSheet(video: VideoCamera, camera: PhotoCamera, onOpenLogs: () -
                 SwitchRow("Stabilisation", settings.stabilise) { video.update(settings.copy(stabilise = it)) }
             }
             if (video.lens?.canTurnOffProcessing == true) {
-                SwitchRow("Stock processing", video.stockProcessing) {
+                ProcessingRows(camera, video.stockProcessing, onEditLook) {
                     video.update(settings.copy(stockProcessing = it))
                 }
+                if (video.reducedEffects.isNotEmpty()) Text(
+                    "Off to keep up the frame rate: ${video.reducedEffects.joinToString { it.label }}",
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
             SwitchRow("Grid", camera.settings.grid) { camera.update(camera.settings.copy(grid = it)) }
             AccentRow(camera.settings.accent) { camera.update(camera.settings.copy(accent = it)) }
@@ -86,6 +84,22 @@ fun VideoSettingsSheet(video: VideoCamera, camera: PhotoCamera, onOpenLogs: () -
             TextButton(onClick = onOpenLogs) { Text("View logs") }
         }
     }
+}
+
+/** Not dimmed while a profile can be picked, so its colours can be judged in the viewfinder. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun scrimFor(stock: Boolean) = if (stock) BottomSheetDefaults.ScrimColor else Color.Transparent
+
+/** Each mode has its own [stock] switch, but the profile and the presets are the same. */
+@Composable
+private fun ProcessingRows(camera: PhotoCamera, stock: Boolean, onEditLook: () -> Unit, onStock: (Boolean) -> Unit) {
+    SwitchRow("Stock processing", stock, onStock)
+    if (stock) return
+    ProfileRow(camera.profiles, camera.selectedProfile) {
+        camera.update(camera.settings.copy(profileId = it.id))
+    }
+    PresetActions(camera, onEditLook)
 }
 
 private fun durationLabel(minutes: Int) =
