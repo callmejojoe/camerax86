@@ -7,6 +7,7 @@ import androidx.camera.core.ImageCapture
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.edit
 import com.example.camerax86.processing.NoProfile
+import com.example.camerax86.processing.Look
 
 enum class FlashMode(val label: String, val cameraX: Int) {
     OFF("Off", ImageCapture.FLASH_MODE_OFF),
@@ -53,7 +54,9 @@ data class CameraSettings(
     val timer: ShutterTimer = ShutterTimer.OFF,
     val mirrorSelfie: Boolean = false,
     val grid: Boolean = false,
-    val accent: AccentColor = AccentColor.PEACH
+    val accent: AccentColor = AccentColor.PEACH,
+    // new in CameraSettings
+    val look: Look = Look()
 ) {
     /** True if switching between the two needs the camera to be set up again. */
     fun needsRebind(other: CameraSettings) = this != withCameraSetupOf(other)
@@ -73,6 +76,9 @@ class SettingsStore(context: Context) {
 
     fun load(): CameraSettings {
         val default = CameraSettings()
+
+        
+
         return CameraSettings(
             facing = prefs.getInt("facing", default.facing),
             sizes = facings.mapNotNull { facing ->
@@ -87,7 +93,13 @@ class SettingsStore(context: Context) {
             timer = enumPref("timer", default.timer),
             mirrorSelfie = prefs.getBoolean("mirror", default.mirrorSelfie),
             grid = prefs.getBoolean("grid", default.grid),
-            accent = enumPref("accent", default.accent)
+            accent = enumPref("accent", default.accent),
+            // new in load()
+            look = Look(
+                prefs.getFloat("saturation", 1f),
+                prefs.getFloat("contrast", 1f),
+                prefs.getFloat("warmth", 0f)
+            )
         )
     }
 
@@ -102,6 +114,10 @@ class SettingsStore(context: Context) {
         putBoolean("mirror", s.mirrorSelfie)
         putBoolean("grid", s.grid)
         putString("accent", s.accent.name)
+        // new in save()
+        putFloat("saturation", s.look.saturation)
+        putFloat("contrast", s.look.contrast)
+        putFloat("warmth", s.look.warmth)
     }
 
     /** Null until the RAW test has run for this camera. [key] should change with the firmware. */
@@ -114,3 +130,9 @@ class SettingsStore(context: Context) {
     private inline fun <reified T : Enum<T>> enumPref(key: String, default: T): T =
         prefs.getString(key, null)?.let { name -> enumValues<T>().find { it.name == name } } ?: default
 }
+
+
+
+
+
+

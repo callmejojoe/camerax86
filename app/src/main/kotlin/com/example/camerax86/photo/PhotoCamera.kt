@@ -56,6 +56,10 @@ import java.io.File
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import kotlinx.coroutines.flow.update
+import com.example.camerax86.processing.CustomProfile
+import com.example.camerax86.processing.ProcessingProfile
+import com.example.camerax86.processing.apply
+
 
 /**
  * Preview, camera controls and photo saving. The public state is Compose state, so the UI just
@@ -508,10 +512,13 @@ class PhotoCamera(private val context: Context) : CameraControls {
 
     fun takePhoto() {
         if (saving) return
+        val chosen =
+            if (profile.id == CustomProfile.id) ProcessingProfile("custom", "Custom", settings.look::apply)
+            else profile
         val useCase = imageCapture ?: return show("The camera isn't ready")
         saving = true
         stillResult = null
-        capture.take(useCase, format, mirror = settings.mirrorSelfie && canMirror, profile)
+        capture.take(useCase, format, mirror = settings.mirrorSelfie && canMirror, chosen)
     }
 
     private fun onPhotoSaved(photo: SavedPhoto) {

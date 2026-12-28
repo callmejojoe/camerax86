@@ -16,6 +16,9 @@ import com.example.camerax86.photo.PhotoCamera
 import com.example.camerax86.processing.ProcessingProfiles
 import com.example.camerax86.video.VideoCamera
 import kotlinx.coroutines.flow.update
+import androidx.compose.material3.Slider
+import com.example.camerax86.processing.CustomProfile
+import com.example.camerax86.processing.Look
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -26,6 +29,7 @@ fun SettingsSheet(camera: PhotoCamera, onOpenLogs: () -> Unit, onDismiss: () -> 
             ChipRow("Format", camera.formats, camera.format, { it.name }) {
                 camera.update(settings.copy(format = it))
             }
+            
             if (camera.lens?.canTurnOffProcessing == true) {
                 SwitchRow("Stock processing", camera.stockProcessing) {
                     camera.update(settings.copy(stockProcessing = it))
@@ -40,6 +44,17 @@ fun SettingsSheet(camera: PhotoCamera, onOpenLogs: () -> Unit, onDismiss: () -> 
                 SwitchRow("Mirror selfies", settings.mirrorSelfie) {
                     camera.update(settings.copy(mirrorSelfie = it))
                 }
+            }
+
+            if (camera.profile.id == CustomProfile.id) {
+                val look = settings.look
+                fun set(new: Look) = camera.update(settings.copy(look = new))
+                Text("Saturation")
+                Slider(look.saturation, { set(look.copy(saturation = it)) }, valueRange = 0f..2f)
+                Text("Contrast")
+                Slider(look.contrast, { set(look.copy(contrast = it)) }, valueRange = 0.5f..1.5f)
+                Text("Warmth")
+                Slider(look.warmth, { set(look.copy(warmth = it)) }, valueRange = -0.2f..0.2f)
             }
             SwitchRow("Grid", settings.grid) { camera.update(settings.copy(grid = it)) }
             AccentRow(settings.accent) { camera.update(settings.copy(accent = it)) }
