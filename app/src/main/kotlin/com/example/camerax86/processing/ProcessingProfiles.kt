@@ -8,7 +8,7 @@ val WarmProfile = ProcessingProfile(
 )
 val CustomProfile = ProcessingProfile("custom", "Custom")
 
-val ProcessingProfiles = listOf(NoProfile, WarmProfile, CustomProfile)
+val ProcessingProfiles = listOf(NoProfile, XLookProfile, WarmProfile, CustomProfile)
 
 /**
  * Every profile in the picker, in this order. To add one, create it in its own file next to this

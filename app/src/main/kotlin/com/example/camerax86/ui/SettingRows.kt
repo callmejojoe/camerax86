@@ -2,6 +2,7 @@ package com.example.camerax86.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -26,6 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.camerax86.camera.mbpsLabel
+import com.example.camerax86.processing.ProcessingProfile
 import com.example.camerax86.settings.AccentColor
 import kotlin.math.abs
 
@@ -74,6 +77,22 @@ fun AccentRow(selected: AccentColor, onSelect: (AccentColor) -> Unit) {
                     .padding(6.dp)
                     .background(accent.main, CircleShape)
             )
+        }
+    }
+}
+
+/** Scrolls sideways, because there can be more profiles than fit. */
+@Composable
+fun ProfileRow(profiles: List<ProcessingProfile>, selected: ProcessingProfile, onSelect: (ProcessingProfile) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Profile", Modifier.padding(end = 16.dp))
+        Row(
+            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+        ) {
+            profiles.forEach {
+                FilterChip(it.id == selected.id, onClick = { onSelect(it) }, label = { Text(it.label) })
+            }
         }
     }
 }

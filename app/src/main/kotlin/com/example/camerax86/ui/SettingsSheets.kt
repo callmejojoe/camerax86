@@ -39,7 +39,7 @@ fun SettingsSheet(
                     camera.update(settings.copy(stockProcessing = it))
                 }
                 if (!camera.stockProcessing) {
-                    ChipRow("Profile", ProcessingProfiles, camera.profile, { it.label }) {
+                    ProfileRow(ProcessingProfiles, camera.profile) {
                         camera.update(settings.copy(profileId = it.id))
                     }
                 }
