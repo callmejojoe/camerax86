@@ -15,14 +15,6 @@ val UNCHANGED = floatArrayOf(
     0f, 0f, 0f, 1f
 )
 
-/** Turns the picture upside down. OpenGL counts rows from the bottom, pictures in memory from the top. */
-val FLIPPED = floatArrayOf(
-    1f, 0f, 0f, 0f,
-    0f, -1f, 0f, 0f,
-    0f, 0f, 1f, 0f,
-    0f, 1f, 0f, 1f
-)
-
 fun checkGl(step: String) {
     val code = GLES20.glGetError()
     if (code != GLES20.GL_NO_ERROR) throw IOException("OpenGL error 0x%x in $step".format(code))

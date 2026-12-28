@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
 import android.media.MediaRecorder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Range
 import android.util.Size
 import android.view.OrientationEventListener
@@ -96,6 +97,8 @@ class VideoCamera(
     private var caps by mutableStateOf<VideoCaps?>(null)
     private var manualChoice by mutableStateOf<ManualExposure?>(null)
     private var hasMic by mutableStateOf(false)
+    private var changingLens by mutableStateOf(false)
+    private var recording by mutableStateOf<Recording?>(null)
 
     private val session = VideoSession(context, ::currentControls, ::onCameraLost, ::log)
     private val focus = VideoFocus(scope, session, hasManualExposure = { manualExposure != null }, ::log)
@@ -121,12 +124,15 @@ class VideoCamera(
     // What actually applies on the current lens, whatever the saved settings ask for.
 
     val busy get() = state != RecordState.IDLE
+    val canChangeLens
+        get() = !busy || !changingLens && (state == RecordState.RECORDING || state == RecordState.PAUSED)
     val codecs get() = caps?.codecs.orEmpty()
-    val codec get() = settings.codec.takeIf { it in codecs } ?: codecs.firstOrNull() ?: VideoCodec.H264
+    val codec get() = recording?.plan?.codec ?: settings.codec.takeIf { it in codecs } ?: codecs.firstOrNull() ?: VideoCodec.H264
     val options get() = caps.optionsFor(codec)
-    val option: VideoOption? get() = options.lastUsed(settings.sizes[lens?.facing].orEmpty())
+    /** While recording it stays what it was at the start, whichever lens is in use. */
+    val option: VideoOption? get() = recording?.plan?.option ?: options.lastUsed(settings.sizes[lens?.facing].orEmpty())
     val bitrates get() = caps.bitratesFor(codec)
-    val bitrate: Int get() = option?.let { bitrateFor(it, codec) } ?: 0
+    val bitrate: Int get() = recording?.plan?.bitrate ?: option?.let { bitrateFor(it, codec) } ?: 0
     val stockProcessing get() = settings.stockProcessing || lens?.canTurnOffProcessing != true
     val profile get() = if (stockProcessing) NoProfile else selectedProfile()
     private val wantedLook get() = if (stockProcessing) Look() else selectedLook()
@@ -146,7 +152,6 @@ class VideoCamera(
     private var deviceTurn = 0
     private var thermalStatus = PowerManager.THERMAL_STATUS_NONE
     private var gpu: GpuPath? = null
-    private var recording: Recording? = null
     private var ticker: Job? = null
     private var fpsWatcher: Job? = null
 
@@ -225,14 +230,10 @@ class VideoCamera(
         }
     }
 
-    /** Turns video mode on, or changes the lens while it is on. */
+    /** Turns video mode on, or changes the lens while it is on, also in the middle of a recording. */
     fun open(lens: LensCaps) {
-        if (busy) return show("Stop recording first")
-        if (lens.facing != this.lens?.facing) {
-            zoom = 1f
-            manualChoice = null
-            torch = false
-        }
+        if (busy) return changeLensWhileRecording(lens)
+        if (lens.facing != this.lens?.facing) resetControls()
         active = true
         focus.clear()
         this.lens = lens
@@ -240,11 +241,7 @@ class VideoCamera(
         refreshStatus()
         scope.launch {
             try {
-                val read = capsCache[lens.cameraId] ?: withContext(videoBackground) { readVideoCaps(context, lens) }
-                if (capsCache.put(lens.cameraId, read) == null) {
-                    read.reports.forEach { (tag, text) -> AppLog.write(LogLevel.INFO, tag, text, lens.cameraId) }
-                    log(LogLevel.INFO, "Video", planner.summary)
-                }
+                val read = capsOf(lens)
                 if (this@VideoCamera.lens !== lens) return@launch // swapped again meanwhile
                 caps = read
                 if (option == null) return@launch fail("This lens can't record video")
@@ -253,6 +250,84 @@ class VideoCamera(
                 fail("This lens can't record video", e)
             }
         }
+    }
+
+    private suspend fun capsOf(lens: LensCaps): VideoCaps {
+        capsCache[lens.cameraId]?.let { return it }
+        val read = withContext(videoBackground) { readVideoCaps(context, lens) }
+        if (capsCache.put(lens.cameraId, read) == null) {
+            read.reports.forEach { (tag, text) -> AppLog.write(LogLevel.INFO, tag, text, lens.cameraId) }
+            log(LogLevel.INFO, "Video", planner.summary)
+        }
+        return read
+    }
+
+    /** What was set for one lens means nothing on another. */
+    private fun resetControls() {
+        zoom = 1f
+        manualChoice = null
+        torch = false
+    }
+
+    private fun changeLensWhileRecording(to: LensCaps) {
+        val from = lens ?: return
+        if (!canChangeLens || to.facing == from.facing) return
+        changingLens = true
+        scope.launch {
+            try {
+                steps.withLock { changeLens(from, to) }
+            } finally {
+                changingLens = false
+            }
+            sync()
+        }
+    }
+
+    /** The recorder keeps going meanwhile, with sound and the last frame. Call with [steps] held. */
+    private suspend fun changeLens(from: LensCaps, to: LensCaps) {
+        val current = recording ?: return
+        val start = SystemClock.elapsedRealtime()
+        current.lensChanged = true
+        try {
+            continueOn(to, current)
+            log(LogLevel.INFO, "Record", "Changed the lens in ${SystemClock.elapsedRealtime() - start} ms")
+        } catch (e: Exception) {
+            log(LogLevel.ERROR, "Record", "Couldn't change the lens: $e")
+            try {
+                continueOn(from, current)
+                show("Couldn't switch the lens")
+            } catch (e: Exception) {
+                log(LogLevel.ERROR, "Record", "Couldn't go back either: $e")
+                finish("Camera stopped, video saved", cameraBroke = true)
+            }
+        }
+    }
+
+    private suspend fun continueOn(to: LensCaps, current: Recording) {
+        val read = capsOf(to) // before closing the other camera, to keep the gap short
+        val wanted = current.plan.option
+        val (width, height) = sizeToContinue(
+            read.previewSizes.map { it.width to it.height }, wanted.width, wanted.height
+        )
+        val listed = read.optionsFor(current.plan.codec).find { it.fps == wanted.fps && it.route == FpsRoute.LISTED }
+        val setup = SessionSetup(
+            read, texture ?: throw IOException("No viewfinder"), Size(width, height),
+            listed?.let { Range(it.minFps, it.fps) } ?: read.previewFps, FpsRoute.LISTED
+        )
+        session.close()
+        resetControls()
+        focus.clear()
+        lens = to
+        caps = read
+        val front = to.facing == CameraSelector.LENS_FACING_FRONT
+        startCamera(
+            setup, recordingMatrix(
+                output = current.rotation,
+                camera = orientationHint(read.sensorOrientation, current.deviceTurn, front),
+                mirrored = front && settings.mirror
+            )
+        )
+        current.watcher = session.watcher ?: throw IOException("The camera stopped")
     }
 
     /** Leaves video mode. Returns once the camera is closed, so photo mode can have it. */
@@ -303,14 +378,14 @@ class VideoCamera(
     }
 
     /** From the camera through the GPU to the viewfinder. */
-    private suspend fun startCamera(want: SessionSetup) {
+    private suspend fun startCamera(want: SessionSetup, recordingMatrix: FloatArray? = null) {
         val gpu = gpu ?: withContext(videoBackground) { newGpu() }.also { gpu = it }
         val device = session.open(want.caps)
         val input = withContext(videoBackground) {
             gpu.showOn(want.texture)
-            gpu.inputFor(want.input)
+            gpu.inputFor(want.input, recordingMatrix)
         }
-        reducedEffects = emptySet()
+        if (recording == null) reducedEffects = emptySet() // or the video would change back and forth
         showLook(gpu)
         session.startStream(device, want, input)
         renewLock()
@@ -563,20 +638,22 @@ class VideoCamera(
         val gpu = gpu ?: throw IOException("No GPU")
         val watcher = session.watcher ?: throw IOException("The camera stopped")
 
+        val front = target.caps.lens.facing == CameraSelector.LENS_FACING_FRONT
+        val turn = deviceTurn // it can change while this waits
+        val rotation = orientationHint(target.caps.sensorOrientation, turn, front)
+
         val file = withContext(videoBackground) { videos.create() }
         var recorder: MediaRecorder? = null
         try {
             val ready = withContext(videoBackground) {
                 newRecorder(context).also {
                     recorder = it
-                    val front = target.caps.lens.facing == CameraSelector.LENS_FACING_FRONT
-                    val rotation = orientationHint(target.caps.sensorOrientation, deviceTurn, front)
                     it.prepareFor(plan, file, rotation, free - RESERVED_BYTES, ::log) { level, reason ->
                         recorderStopped(it, level, reason)
                     }
                     gpu.connect(
                         it.surface, Size(option.width, option.height),
-                        recordingMatrix(rotation, mirrored = front && settings.mirror), option.fps
+                        recordingMatrix(rotation, rotation, mirrored = front && settings.mirror), option.fps
                     )
                     watcher.restart()
                     it.start()
@@ -585,7 +662,7 @@ class VideoCamera(
             }
             gpu.error?.let { throw it }
             if (!session.isStreaming) throw IOException("The camera stopped")
-            return Recording(plan, ready, gpu, file, watcher)
+            return Recording(plan, ready, gpu, file, watcher, rotation, turn)
         } catch (e: Throwable) {
             withContext(videoBackground) {
                 runCatching { gpu.stop() }
@@ -675,7 +752,7 @@ class VideoCamera(
                 show("Too short to save")
             } else {
                 fail("The video couldn't be saved", stopError)
-                planFailed(ended.plan, "no playable video after $elapsed ms: ${ended.gpu.error ?: stopError}")
+                if (!ended.lensChanged) planFailed(ended.plan, "no playable video after $elapsed ms: ${ended.gpu.error ?: stopError}")
             }
         }
         state = RecordState.IDLE
@@ -691,7 +768,9 @@ class VideoCamera(
             heavyLook = wantedLook.expensiveEffects.isNotEmpty()
         )
         log(if (check.suspicious) LogLevel.WARN else LogLevel.INFO, "Verify", check.report)
-        if (check.problem != null) planFailed(plan, check.problem) else if (check.conclusive) planWorked(plan)
+        if (ended.lensChanged) {
+            if (check.problem != null) show("The video had a problem, see the logs")
+        } else if (check.problem != null) planFailed(plan, check.problem) else if (check.conclusive) planWorked(plan)
     }
 
     private fun planWorked(plan: RecordPlan) {

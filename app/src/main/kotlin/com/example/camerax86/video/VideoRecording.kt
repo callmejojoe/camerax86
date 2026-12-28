@@ -27,14 +27,24 @@ data class RecordPlan(
         "${mbpsLabel(bitrate)} ${if (sound) "with sound" else "no sound"}"
 }
 
-/** A recording in progress. */
+/**
+ * A recording in progress.
+ *
+ * @param rotation what the file tells players, see [orientationHint]
+ * @param deviceTurn how the phone was held at the start, which decides what is up for the whole video
+ */
 class Recording(
     val plan: RecordPlan,
     val recorder: MediaRecorder,
     val gpu: GpuPath,
     val file: VideoFile,
-    val watcher: VideoSession.Watcher
+    /** Of the lens in use. */
+    var watcher: VideoSession.Watcher,
+    val rotation: Int,
+    val deviceTurn: Int
 ) {
+    /** Then it says nothing about how well a single lens records. */
+    var lensChanged = false
     private var counted = 0L
     private var runningSince: Long? = SystemClock.elapsedRealtime()
     /** Without the pauses. */

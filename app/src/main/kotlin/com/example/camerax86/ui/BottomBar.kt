@@ -127,7 +127,7 @@ fun BottomRow(
             stop = video.state == RecordState.RECORDING || video.state == RecordState.PAUSED,
             onCapture
         )
-        if (camera.canSwapLens && !video.busy) {
+        if (camera.canSwapLens) {
             val lens = if (mode == CaptureMode.VIDEO) video.lens else camera.lens
             val front = lens?.facing == CameraSelector.LENS_FACING_FRONT
             Box(
@@ -135,13 +135,13 @@ fun BottomRow(
                     .size(52.dp)
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.15f))
-                    .clickable(role = Role.Button, onClick = onSwapLens),
+                    .clickable(video.canChangeLens, role = Role.Button, onClick = onSwapLens),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     painterResource(R.drawable.ic_switch_lens),
                     contentDescription = if (front) "Switch to back lens" else "Switch to front lens",
-                    tint = Color.White
+                    tint = if (video.canChangeLens) Color.White else DimmedWhite
                 )
             }
         } else {

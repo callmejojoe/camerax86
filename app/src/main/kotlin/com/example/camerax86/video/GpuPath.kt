@@ -22,7 +22,7 @@ import kotlin.math.abs
 /**
  * Every frame in video mode goes through here: the camera draws on an OpenGL texture, which is then
  * drawn on the recorder's surface and in the viewfinder, both with the same [look]. Scales if the
- * sizes differ.
+ * sizes differ, and crops if the shapes do.
  *
  * The three ends are independent. A recorder can come and go while the camera keeps running, and the
  * camera can change while the recorder keeps running.
@@ -53,7 +53,7 @@ class GpuPath(private val onError: () -> Unit) {
     @Volatile var videoLength = 1920
     val ageMs get() = SystemClock.elapsedRealtime() - createdAt
 
-    private class Recording(val window: EGLSurface, val size: Size, val matrix: FloatArray, val times: FrameTimes)
+    private class Recording(val window: EGLSurface, val size: Size, var matrix: FloatArray, val times: FrameTimes)
 
     /** Only changed on the OpenGL thread. */
     @Volatile private var recording: Recording? = null
@@ -99,12 +99,17 @@ class GpuPath(private val onError: () -> Unit) {
     /**
      * Where the camera draws from now on, at this [size]. It's always the same surface, so another
      * camera can only have it once the last one is closed.
+     *
+     * @param recordingMatrix how the current recording has to turn this camera's frames, if there is one
      */
-    fun inputFor(size: Size): Surface = onThread {
+    fun inputFor(size: Size, recordingMatrix: FloatArray? = null): Surface = onThread {
         camera?.setDefaultBufferSize(size.width, size.height)
         inputSize = size
         drawn = FrameCount()
-        recording?.times?.cameraChanged()
+        recording?.let {
+            it.times.cameraChanged()
+            if (recordingMatrix != null) it.matrix = recordingMatrix
+        }
         input ?: throw IllegalStateException("Released")
     }
 
@@ -148,7 +153,8 @@ class GpuPath(private val onError: () -> Unit) {
         val egl = egl ?: return
         val recorderTime = to.times.next(time) ?: return
         egl.makeCurrent(to.window)
-        shader?.draw(name, to.matrix, look, to.size.width, to.size.height, scale = 1f, around = to.matrix)
+        val matrix = cropped(to.matrix, inputSize.ratio, to.size.ratio)
+        shader?.draw(name, matrix, look, to.size.width, to.size.height, scale = 1f, around = matrix)
         egl.record(to.window, recorderTime)
     }
 
@@ -159,9 +165,12 @@ class GpuPath(private val onError: () -> Unit) {
         camera.getTransformMatrix(upright) // also mirrors the front camera
         val length = recording?.size?.let { maxOf(it.width, it.height) } ?: videoLength
         val scale = maxOf(size.width, size.height).toFloat() / length
-        shader?.draw(name, upright, look, size.width, size.height, scale, around = upright)
+        val matrix = cropped(upright, inputSize.ratio, size.ratio)
+        shader?.draw(name, matrix, look, size.width, size.height, scale, around = matrix)
         egl.show(window)
     }
+
+    private val Size.ratio get() = width.toFloat() / height
 
     /** Some cameras count the time the phone was asleep, which the recorder doesn't. */
     private fun offsetToRecorderClock(time: Long): Long {

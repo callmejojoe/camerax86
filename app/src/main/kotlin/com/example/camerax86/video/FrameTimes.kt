@@ -2,10 +2,18 @@ package com.example.camerax86.video
 
 import kotlin.math.roundToInt
 
-/** How a recording is going. [time] is that of the latest frame, in nanoseconds. */
-data class FrameCount(val frames: Int = 0, val missed: Int = 0, val time: Long = 0) {
-    fun fpsSince(earlier: FrameCount): Double =
-        if (time <= earlier.time) 0.0 else (frames - earlier.frames) * 1e9 / (time - earlier.time)
+/**
+ * How a recording is going.
+ *
+ * @param time of the latest frame, in nanoseconds
+ * @param frozen how long there were no frames because the lens was being changed, in nanoseconds
+ */
+data class FrameCount(val frames: Int = 0, val missed: Int = 0, val time: Long = 0, val frozen: Long = 0) {
+    /** While there was a camera. */
+    fun fpsSince(earlier: FrameCount): Double {
+        val running = (time - earlier.time) - (frozen - earlier.frozen)
+        return if (running <= 0) 0.0 else (frames - earlier.frames) * 1e9 / running
+    }
 }
 
 /** Needs to be asked regularly whether the video keeps up with [fps]. */
@@ -39,6 +47,7 @@ class FpsGuard(private val fps: Int) {
 class FrameTimes(fps: Int, private val offset: (Long) -> Long) {
     private val interval = 1e9 / fps
     private var ahead: Long? = null
+    private var changing = false
 
     @Volatile var count = FrameCount()
         private set
@@ -48,13 +57,16 @@ class FrameTimes(fps: Int, private val offset: (Long) -> Long) {
         val time = cameraTime - (ahead ?: offset(cameraTime).also { ahead = it })
         val last = count
         if (last.frames > 0 && time <= last.time) return null
-        val skipped = if (last.frames == 0) 0 else ((time - last.time) / interval).roundToInt() - 1
-        count = FrameCount(last.frames + 1, last.missed + skipped.coerceAtLeast(0), time)
+        val gap = if (last.frames == 0) 0 else (time - last.time - interval.toLong()).coerceAtLeast(0)
+        count = if (changing) FrameCount(last.frames + 1, last.missed, time, last.frozen + gap)
+            else FrameCount(last.frames + 1, last.missed + (gap / interval).roundToInt(), time, last.frozen)
+        changing = false
         return time
     }
 
-    /** Another camera can have another clock. */
+    /** Another camera can have another clock, and the wait for it isn't a fault. */
     fun cameraChanged() {
         ahead = null
+        changing = true
     }
 }

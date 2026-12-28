@@ -46,6 +46,21 @@ class FrameTimesTest {
     }
 
     @Test
+    fun waitingForAnotherLensIsFrozenAndNotMissed() {
+        val times = FrameTimes(30) { 0 }
+        times.next(frame)
+        times.cameraChanged()
+        times.next(11 * frame)
+        times.next(12 * frame)
+        times.next(14 * frame)
+        val count = times.count
+        assertEquals("only the one after that", 1, count.missed)
+        assertEquals(9.0 * frame, count.frozen.toDouble(), 1.0)
+        val steady = FrameCount(4, 1, 14 * frame, 9 * frame)
+        assertEquals(3 / (4 * frame / 1e9), steady.fpsSince(FrameCount(1, 0, frame)), 0.001)
+    }
+
+    @Test
     fun gapsCountAsMissedFrames() {
         val times = FrameTimes(30) { 0 }
         times.next(frame)

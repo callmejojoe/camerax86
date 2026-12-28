@@ -3,6 +3,7 @@ package com.example.camerax86.video
 import com.example.camerax86.camera.clockLabel
 import com.example.camerax86.camera.shutterLabel
 import com.example.camerax86.settings.VideoSettings
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -151,6 +152,10 @@ class VideoOptionsTest {
         assertNull("the effects were too much, not the size", heavy.problem)
         assertTrue(heavy.suspicious)
         assertFalse(heavy.conclusive)
+        // Four seconds of video and one of standing still while the lens changed.
+        val changed = FrameCount(120, frozen = 1_000_000_000)
+        assertNull(checkVideo(plan, good.copy(fps = 24.0), 30.0, changed, null, false).problem)
+        assertEquals("only 25.0 fps", checkVideo(plan, good.copy(fps = 20.0), 30.0, changed, null, false).problem)
         val short = check(good.copy(durationMs = 1000, fps = 20.0))
         assertNull("too short to judge", short.problem)
         assertFalse(short.conclusive)
@@ -169,19 +174,56 @@ class VideoOptionsTest {
         assertEquals(listOf(0, 90, 90, 180, 270, 0), listOf(44, 45, 134, 180, 300, 350).map(::quarterTurn))
     }
 
+    /** Where the camera's picture is read for a point of the recorded frame, both counted from the top left. */
+    private fun source(matrix: FloatArray, at: Pair<Float, Float>): Pair<Float, Float> {
+        val (x, y) = at.first to 1 - at.second // OpenGL counts from the bottom left
+        return matrix[0] * x + matrix[4] * y + matrix[12] to matrix[1] * x + matrix[5] * y + matrix[13]
+    }
+
+    @Test
+    fun anotherLensKeepsTheSameSideUp() {
+        for (held in listOf(0, 90, 180, 270)) for (mirrored in listOf(false, true)) {
+            val back = orientationHint(90, held, front = false)
+            val front = orientationHint(270, held, front = true)
+            val inFile = viewToSensor(0.25f, 0.125f, back, mirrored = false)
+            assertEquals(
+                "held at $held, mirrored $mirrored", viewToSensor(0.25f, 0.125f, front, mirrored),
+                source(recordingMatrix(back, front, mirrored), inFile)
+            )
+        }
+    }
+
+    @Test
+    fun anotherShapeIsCroppedAndNotStretched() {
+        val plain = recordingMatrix(90, 90, mirrored = false)
+        assertEquals(plain.toList(), cropped(plain, 16f / 9, 16f / 9).toList())
+        // 4:3 into 16:9: the full width, but only the middle three quarters of the height.
+        val wide = cropped(plain, 4f / 3, 16f / 9)
+        assertEquals(0f to 0.125f, source(wide, 0f to 0f))
+        assertEquals(1f to 0.875f, source(wide, 1f to 1f))
+        // Lying on its side, as in the viewfinder: the output's width is the texture's height.
+        val side = cropped(recordingMatrix(0, 90, mirrored = false), 4f / 3, 9f / 16)
+        val (x, y) = source(side, 0.5f to 0.5f)
+        assertEquals("still centred", 0.5f to 0.5f, x to y)
+        assertEquals("full length", 1f, abs(source(side, 0.5f to 1f).first - source(side, 0.5f to 0f).first), 0.001f)
+        assertEquals(0.75f, abs(source(side, 1f to 0.5f).second - source(side, 0f to 0.5f).second), 0.001f)
+    }
+
+    @Test
+    fun anotherLensDeliversTheSameSizeOrCoversIt() {
+        assertEquals(2560 to 1440, sizeToContinue(sizes, 2560, 1440))
+        assertEquals("cropped to shape", 3200 to 1440, sizeToContinue(sizes - (2560 to 1440), 2560, 1440))
+        assertEquals("nothing covers it", 1280 to 720, sizeToContinue(listOf(640 to 480, 1280 to 720), 1920, 1080))
+    }
+
     @Test
     fun mirroredVideosAreMirroredForTheViewer() {
-        /** Where the camera's picture is read for a point of the recorded frame, both counted from the top left. */
-        fun source(matrix: FloatArray, at: Pair<Float, Float>): Pair<Float, Float> {
-            val (x, y) = at.first to 1 - at.second // OpenGL counts from the bottom left
-            return matrix[0] * x + matrix[4] * y + matrix[12] to matrix[1] * x + matrix[5] * y + matrix[13]
-        }
         for (rotation in listOf(0, 90, 180, 270)) {
             // Also where a point the viewer sees lies in the recorded frame.
             fun inFrame(x: Float, y: Float) = viewToSensor(x, y, rotation, mirrored = false)
             val seen = inFrame(0.25f, 0.125f)
-            assertEquals("plain, $rotation", seen, source(recordingMatrix(rotation, false), seen))
-            assertEquals("mirrored, $rotation", inFrame(0.75f, 0.125f), source(recordingMatrix(rotation, true), seen))
+            assertEquals("plain, $rotation", seen, source(recordingMatrix(rotation, rotation, false), seen))
+            assertEquals("mirrored, $rotation", inFrame(0.75f, 0.125f), source(recordingMatrix(rotation, rotation, true), seen))
         }
     }
 
