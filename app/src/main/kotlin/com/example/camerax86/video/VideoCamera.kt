@@ -1,0 +1,696 @@
+package com.example.camerax86.video
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.SurfaceTexture
+import android.media.MediaRecorder
+import android.os.PowerManager
+import android.util.Range
+import android.util.Size
+import android.view.OrientationEventListener
+import android.view.TextureView
+import androidx.camera.core.CameraSelector
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import com.example.camerax86.camera.CameraControls
+import com.example.camerax86.camera.ManualExposure
+import com.example.camerax86.camera.UserMessage
+import com.example.camerax86.camera.exposureOf
+import com.example.camerax86.camera.mbpsLabel
+import com.example.camerax86.capabilities.LensCaps
+import com.example.camerax86.capabilities.VideoCaps
+import com.example.camerax86.capabilities.bitratesFor
+import com.example.camerax86.capabilities.optionsFor
+import com.example.camerax86.capabilities.previewOrder
+import com.example.camerax86.capabilities.readVideoCaps
+import com.example.camerax86.logging.AppLog
+import com.example.camerax86.logging.LogLevel
+import com.example.camerax86.logging.describeVideoModes
+import com.example.camerax86.settings.VideoSettings
+import com.example.camerax86.settings.VideoSettingsStore
+import java.io.IOException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/** Recording stops with this much left, so the file can be finished and the phone keeps working. */
+private const val RESERVED_BYTES = 200_000_000L
+
+/**
+ * Video mode: preview, controls and recording with Camera2 and MediaRecorder. The public state is
+ * Compose state. Main thread only; the slow calls are moved to [videoBackground].
+ *
+ * [sync] brings the camera in line with what is wanted right now, so everything that changes the
+ * situation (surface, lens, size, app going away) just calls it.
+ */
+class VideoCamera(private val context: Context, private val onSaved: () -> Unit) : CameraControls {
+    private val power = context.getSystemService(PowerManager::class.java)
+    private val store = VideoSettingsStore(context)
+    private val videos = VideoStore(context)
+    private val scope = MainScope()
+    /** Opening, starting, stopping and closing take turns. */
+    private val steps = Mutex()
+
+    var settings by mutableStateOf(store.load())
+        private set
+    var state by mutableStateOf(RecordState.IDLE)
+        private set
+    var seconds by mutableLongStateOf(0)
+        private set
+    /** 0..1, or null while recording without sound. */
+    var level by mutableStateOf<Float?>(null)
+        private set
+    var torch by mutableStateOf(false)
+        private set
+    var freeBytes by mutableLongStateOf(0)
+        private set
+    private var caps by mutableStateOf<VideoCaps?>(null)
+    private var manualChoice by mutableStateOf<ManualExposure?>(null)
+    private var hasMic by mutableStateOf(false)
+
+    private val session = VideoSession(context, ::currentControls, ::onCameraLost, ::log)
+    private val focus = VideoFocus(scope, session, hasManualExposure = { manualExposure != null }, ::log)
+    private val planner = VideoPlanner(store, { caps }, ::bitrateFor)
+
+    override var lens by mutableStateOf<LensCaps?>(null)
+        private set
+    override var zoom by mutableFloatStateOf(1f)
+        private set
+    override var message by mutableStateOf<UserMessage?>(null)
+        private set
+    override val activeLock: String? get() = focus.lock
+    override val zoomRange get() = caps?.zoomRange ?: 1f..1f
+    override val isoRange get() = lens?.isoRange.takeIf { canSetExposure }
+    override val shutterRange: LongRange?
+        get() = lens?.shutterRange?.takeIf { canSetExposure }?.let { shutterRangeAt(it, option?.fps ?: 30) }
+    /** The shutter follows the size: 1/30 is fine at 30 FPS but too long at 120. */
+    override val manualExposure: ManualExposure?
+        get() = manualChoice?.let { it.copy(shutter = it.shutter.coerceIn(shutterRange ?: return null)) }
+    /** Android only allows automatic exposure in high speed sessions. */
+    private val canSetExposure get() = option?.route != FpsRoute.HIGH_SPEED
+
+    // What actually applies on the current lens, whatever the saved settings ask for.
+
+    val busy get() = state != RecordState.IDLE
+    val codecs get() = caps?.codecs.orEmpty()
+    val codec get() = settings.codec.takeIf { it in codecs } ?: codecs.firstOrNull() ?: VideoCodec.H264
+    val options get() = caps.optionsFor(codec)
+    val option: VideoOption? get() = options.lastUsed(settings.sizes[lens?.facing].orEmpty())
+    val bitrates get() = caps.bitratesFor(codec)
+    val bitrate: Int get() = option?.let { bitrateFor(it, codec) } ?: 0
+    val stockProcessing get() = settings.stockProcessing || lens?.canTurnOffProcessing != true
+    val canStabilise get() = caps?.canStabilise == true
+    val hasTorch get() = caps?.hasTorch == true
+    val failedCount get() = planner.failedCount
+    val megabytesPerMinute get() = megabytesPerMinute(bitrate + if (hasMic) AUDIO_BITRATE else 0)
+    val minutesLeft get() = ((freeBytes - RESERVED_BYTES).coerceAtLeast(0) / 1e6 / megabytesPerMinute).toInt()
+
+    private val capsCache = mutableMapOf<String, VideoCaps>()
+    private var active = false
+    private var started = false
+    private var textureView: TextureView? = null
+    private var texture: SurfaceTexture? = null
+    private var deviceTurn = 0
+    private var thermalStatus = PowerManager.THERMAL_STATUS_NONE
+    private var recording: Recording? = null
+    private var ticker: Job? = null
+
+    private val rotationListener = object : OrientationEventListener(context) {
+        override fun onOrientationChanged(orientation: Int) {
+            if (orientation != ORIENTATION_UNKNOWN) deviceTurn = quarterTurn(orientation)
+        }
+    }
+
+    private val thermalListener = PowerManager.OnThermalStatusChangedListener { status ->
+        val hotter = status > thermalStatus
+        thermalStatus = status
+        if (!hotter || recording == null) return@OnThermalStatusChangedListener
+        log(LogLevel.WARN, "Heat", "Thermal status went up to $status while recording")
+        if (status >= PowerManager.THERMAL_STATUS_CRITICAL) stopRecording("Phone too hot, video saved")
+        else if (status >= PowerManager.THERMAL_STATUS_SEVERE) show("The phone is getting hot")
+    }
+
+    // Setup
+
+    fun start(owner: LifecycleOwner) = owner.lifecycle.addObserver(object : DefaultLifecycleObserver {
+        override fun onStart(owner: LifecycleOwner) {
+            started = true
+            rotationListener.enable()
+            power.addThermalStatusListener(context.mainExecutor, thermalListener)
+            requestSync()
+        }
+
+        override fun onResume(owner: LifecycleOwner) = refreshStatus()
+
+        override fun onPause(owner: LifecycleOwner) {
+            if (busy) stopRecording("Left the app, video saved")
+        }
+
+        override fun onStop(owner: LifecycleOwner) {
+            started = false
+            rotationListener.disable()
+            power.removeThermalStatusListener(thermalListener)
+            requestSync()
+        }
+    })
+
+    fun attachTo(view: TextureView) {
+        textureView = view
+        view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(new: SurfaceTexture, width: Int, height: Int) {
+                texture = new
+                requestSync()
+            }
+
+            // TextureView resets the buffer size to its own size here.
+            override fun onSurfaceTextureSizeChanged(changed: SurfaceTexture, width: Int, height: Int) {
+                session.preview?.let { changed.setDefaultBufferSize(it.width, it.height) }
+            }
+
+            /** False: the camera may still be drawing on it, so it is released after closing. */
+            override fun onSurfaceTextureDestroyed(old: SurfaceTexture): Boolean {
+                if (texture === old) texture = null
+                scope.launch {
+                    sync()
+                    old.release()
+                }
+                return false
+            }
+
+            override fun onSurfaceTextureUpdated(updated: SurfaceTexture) = Unit
+        }
+    }
+
+    /** Turns video mode on, or changes the lens while it is on. */
+    fun open(lens: LensCaps) {
+        if (busy) return show("Stop recording first")
+        if (lens.facing != this.lens?.facing) {
+            zoom = 1f
+            manualChoice = null
+            torch = false
+        }
+        active = true
+        focus.clear()
+        this.lens = lens
+        caps = null
+        refreshStatus()
+        scope.launch {
+            try {
+                val read = capsCache[lens.cameraId] ?: withContext(videoBackground) { readVideoCaps(context, lens) }
+                if (capsCache.put(lens.cameraId, read) == null) {
+                    read.reports.forEach { (tag, text) -> AppLog.write(LogLevel.INFO, tag, text, lens.cameraId) }
+                    log(LogLevel.INFO, "Video", planner.summary)
+                }
+                if (this@VideoCamera.lens !== lens) return@launch // swapped again meanwhile
+                caps = read
+                if (option == null) return@launch fail("This lens can't record video")
+                sync()
+            } catch (e: Exception) {
+                fail("This lens can't record video", e)
+            }
+        }
+    }
+
+    /** Leaves video mode. Returns once the camera is closed, so photo mode can have it. */
+    suspend fun close() {
+        active = false
+        torch = false
+        focus.clear()
+        // In our own scope: switching back quickly cancels the caller, but not the closing.
+        scope.launch { sync() }.join()
+    }
+
+    private fun requestSync() {
+        scope.launch { sync() }
+    }
+
+    private fun wanted(): SessionSetup? {
+        if (!active || !started) return null
+        val caps = caps ?: return null
+        return SessionSetup(caps, texture ?: return null, previewSize(caps, option ?: return null) ?: return null)
+    }
+
+    private suspend fun sync() = steps.withLock {
+        val want = wanted()
+        // The options are frozen while recording, so only the surface or the app can go away.
+        if (recording != null) {
+            if (want != null && want.texture === session.setup?.texture) return@withLock
+            finish("Recording interrupted, video saved")
+        }
+        if (want == session.setup && (want != null || !session.isOpen)) return@withLock
+        if (want == null || want.caps.lens.cameraId != session.cameraId) session.close()
+        if (want == null) return@withLock
+        try {
+            startPreview(want)
+        } catch (e: Exception) {
+            session.close()
+            fail("Camera unavailable", e)
+        }
+    }
+
+    private suspend fun startPreview(want: SessionSetup) {
+        val device = session.open(want.caps)
+        session.setup = want
+        session.startStream(device, want, null, null, want.caps.previewFps, FpsRoute.LISTED)
+        renewLock()
+        session.lastResult?.let { log(LogLevel.INFO, "Processing", "Video preview: ${describeVideoModes(it)}") }
+    }
+
+    /** In the video's shape, so the viewfinder shows what is recorded, and no bigger than the screen. */
+    private fun previewSize(caps: VideoCaps, option: VideoOption): Size? =
+        caps.previewSizes.minWithOrNull(previewOrder(option.ratio, context.resources.displayMetrics))
+
+    private fun onCameraLost(broken: Boolean, worked: Boolean) {
+        scope.launch {
+            // If it was reopened by now, the current recording belongs to the new one.
+            steps.withLock { if (!session.isOpen) finish("Camera stopped, video saved", cameraBroke = broken) }
+            if (broken && worked) sync() // but don't keep reopening a camera that fails at once
+            else if (!session.isOpen) {
+                show(if (broken) "Camera error, try reopening the app" else "Another app is using the camera")
+            }
+        }
+    }
+
+    // Settings
+
+    fun update(new: VideoSettings) {
+        if (new == settings) return
+        if (busy) return show("Stop recording first")
+        settings = new
+        store.save(new)
+        scope.launch {
+            sync()
+            session.applyControls()
+        }
+    }
+
+    fun selectOption(option: VideoOption) {
+        val facing = lens?.facing ?: return
+        focus.clear()
+        update(settings.withSize(facing, option.key))
+    }
+
+    fun selectCodec(codec: VideoCodec) = update(settings.copy(codec = codec))
+
+    fun selectBitrate(bitrate: Int) {
+        val facing = lens?.facing ?: return
+        update(settings.copy(bitrates = settings.bitrates + ((facing to codec) to bitrate)))
+    }
+
+    private fun bitrateFor(option: VideoOption, codec: VideoCodec): Int =
+        rememberedBitrate(settings.bitrates[lens?.facing to codec], option, codec, caps.bitratesFor(codec))
+
+    fun toggleTorch() {
+        torch = !torch
+        session.applyControls()
+    }
+
+    /** Forgets what failed, so every size starts with the simplest way again. */
+    fun forgetFailures() {
+        val forgotten = planner.forgetFailures()
+        log(LogLevel.INFO, "Video", "Trying again: $forgotten")
+    }
+
+    /** Updates what can change behind the app's back: free storage and the microphone permission. */
+    fun refreshStatus() {
+        hasMic = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        scope.launch { freeBytes = withContext(videoBackground) { videos.freeBytes() } }
+    }
+
+    // Zoom, exposure and focus
+
+    private fun currentControls(): RequestControls = RequestControls(
+        zoom, manualExposure, focus.point, focus.exposureLocked, torch, settings.stabilise, stockProcessing
+    )
+
+    override fun changeZoom(ratio: Float) {
+        zoom = ratio.coerceIn(zoomRange)
+        session.applyControls()
+    }
+
+    override fun meteredExposure() = session.lastResult?.let(::exposureOf)
+
+    override fun changeManualExposure(exposure: ManualExposure) {
+        val isos = isoRange ?: return
+        val shutters = shutterRange ?: return
+        manualChoice = ManualExposure(exposure.iso.coerceIn(isos), exposure.shutter.coerceIn(shutters))
+        session.applyControls()
+    }
+
+    override fun resetExposure() {
+        log(LogLevel.INFO, "Exposure", "Back to automatic")
+        manualChoice = null
+        if (activeLock != null) unlock() else session.applyControls()
+    }
+
+    override fun focusAt(x: Float, y: Float) = startFocus(x, y, lock = false)
+
+    override fun lockAt(x: Float, y: Float) = startFocus(x, y, lock = true)
+
+    private fun startFocus(x: Float, y: Float, lock: Boolean): Boolean {
+        val view = textureView?.takeIf { it.width > 0 && it.height > 0 } ?: return false
+        val lens = lens ?: return false
+        if (!session.isStreaming) return false
+        val label = lens.lockLabel
+        if (lock && label == null) {
+            show("This lens can't lock focus or exposure")
+            return false
+        }
+        if (!lens.canFocus && !lens.canMeterExposure) {
+            show("This lens has fixed focus")
+            return false
+        }
+        focus.start(lens, x / view.width to y / view.height, label.takeIf { lock })
+        if (lock) log(LogLevel.INFO, "Focus", "$label at ${x.toInt()},${y.toInt()}")
+        return true
+    }
+
+    private fun renewLock() {
+        lens?.let(focus::renewLock)
+    }
+
+    override fun unlock() = focus.release(lens)
+
+    // Recording
+
+    fun toggleRecording() {
+        when (state) {
+            RecordState.IDLE -> scope.launch {
+                steps.withLock { begin() }
+                sync() // brings the preview back if nothing worked
+            }
+            RecordState.RECORDING, RecordState.PAUSED -> stopRecording()
+            RecordState.STARTING, RecordState.SAVING -> Unit
+        }
+    }
+
+    private fun stopRecording(reason: String? = null) {
+        scope.launch {
+            steps.withLock { finish(reason) }
+            sync()
+        }
+    }
+
+    fun togglePause() {
+        scope.launch {
+            steps.withLock {
+                val current = recording ?: return@withLock
+                val resume = state == RecordState.PAUSED
+                try {
+                    withContext(videoBackground) {
+                        if (resume) current.recorder.resume() else current.recorder.pause()
+                    }
+                    current.clock(running = resume)
+                    state = if (resume) RecordState.RECORDING else RecordState.PAUSED
+                } catch (e: Exception) {
+                    fail(if (resume) "Couldn't resume" else "Couldn't pause", e)
+                }
+            }
+        }
+    }
+
+    /** Tries one plan after another until one starts. Those that fail are logged with the exact cause. */
+    private suspend fun begin() {
+        val option = option
+        if (busy) return
+        if (!session.isStreaming || option == null) return show("The camera isn't ready")
+        if (thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL) return show("The phone is too hot to record")
+        refreshStatus()
+        val free = withContext(videoBackground) { videos.freeBytes() }
+        if (free < RESERVED_BYTES * 3 / 2) return show("Not enough storage to record")
+
+        state = RecordState.STARTING
+        seconds = 0
+        val plans = planner.plansFor(option, codec, sound = hasMic)
+        val asked = plans.first()
+        val errors = mutableMapOf<RecordPlan, Exception>()
+        for (plan in plans) {
+            if (!active || !started || texture == null) break // left the app while starting
+            try {
+                log(LogLevel.INFO, "Record", "Starting $plan")
+                val new = startPlan(plan, free)
+                recording = new
+                state = RecordState.RECORDING
+                level = if (plan.sound) 0f else null
+                ticker = scope.launch { tick(new) }
+                if (errors.isNotEmpty()) fellBack(asked, plan, errors)
+                else if (!plan.sound) show("Recording without sound")
+                return
+            } catch (e: Exception) {
+                log(LogLevel.ERROR, "Record", "Couldn't start $plan: $e" + (e.cause?.let { "\nCaused by $it" } ?: ""))
+                errors[plan] = e
+            }
+        }
+        state = RecordState.IDLE
+        // The session is broken or belongs to a dead recorder. sync() makes a new one.
+        session.setup = null
+        if (errors.isNotEmpty()) fail("Couldn't start recording", errors.values.first())
+    }
+
+    private suspend fun startPlan(plan: RecordPlan, free: Long): Recording {
+        val caps = caps ?: throw IOException("No lens")
+        val option = plan.option
+        // High speed sessions need the same size for both streams.
+        val preview = if (option.route == FpsRoute.HIGH_SPEED) Size(option.width, option.height)
+            else previewSize(caps, option) ?: throw IOException("No preview size")
+        val target = SessionSetup(caps, texture ?: throw IOException("No viewfinder"), preview)
+        val device = session.open(caps) // a failed attempt can take the camera down
+        session.setup = target
+
+        val file = withContext(videoBackground) { videos.create() }
+        var recorder: MediaRecorder? = null
+        var gpu: GpuPath? = null
+        try {
+            val ready = withContext(videoBackground) {
+                newRecorder(context).also {
+                    recorder = it
+                    val front = caps.lens.facing == CameraSelector.LENS_FACING_FRONT
+                    val rotation = orientationHint(caps.sensorOrientation, deviceTurn, front)
+                    it.prepareFor(plan, file, rotation, free - RESERVED_BYTES, ::log) { level, reason ->
+                        recorderStopped(it, level, reason)
+                    }
+                    gpu = openGpu(plan, it)
+                }
+            }
+            session.startStream(device, target, ready, gpu, Range(option.minFps, option.fps), option.route)
+            renewLock()
+            gpu?.error?.let { throw it }
+            return Recording(plan, ready, gpu, file, session.watcher ?: throw IOException("The camera stopped"))
+        } catch (e: Throwable) {
+            withContext(videoBackground) {
+                gpu?.let { runCatching { it.stop() } }
+                recorder?.let { runCatching { it.reset() }; it.release() }
+                gpu?.release()
+                runCatching { file.descriptor.close() }
+                videos.delete(file.uri)
+            }
+            throw e
+        }
+    }
+
+    /** Null if the camera draws straight into the recorder. */
+    private fun openGpu(plan: RecordPlan, recorder: MediaRecorder): GpuPath? {
+        val size = Size(plan.option.width, plan.option.height)
+        val input = when (plan.path) {
+            RecordPath.PLAIN, RecordPath.RATED -> return null
+            RecordPath.GPU -> size
+            RecordPath.GPU_LARGER -> planner.largerSizeFor(plan.option) ?: throw IOException("No larger size")
+        }
+        log(LogLevel.INFO, "Record", "GPU takes $input and draws $size")
+        lateinit var path: GpuPath
+        path = GpuPath(input, size, recorder.surface) {
+            context.mainExecutor.execute {
+                log(LogLevel.ERROR, "Record", "GPU error: ${path.error}")
+                if (recording?.gpu === path) stopRecording()
+            }
+        }
+        return path
+    }
+
+    private fun recorderStopped(recorder: MediaRecorder, level: LogLevel, reason: String) {
+        context.mainExecutor.execute {
+            if (recording?.recorder !== recorder) return@execute
+            log(level, "Record", reason)
+            stopRecording(reason)
+        }
+    }
+
+    private suspend fun tick(current: Recording) {
+        var ticks = 0
+        while (true) {
+            delay(100)
+            seconds = current.elapsedMs / 1000
+            if (current.plan.sound) {
+                val peak = if (state == RecordState.RECORDING) {
+                    runCatching { current.recorder.maxAmplitude }.getOrDefault(0)
+                } else 0
+                level = audioLevel(peak)
+            }
+            if (++ticks == 10) {
+                session.lastResult?.let { log(LogLevel.INFO, "Processing", "Recording: ${describeVideoModes(it)}") }
+            }
+            if (ticks % 10 == 0) {
+                freeBytes = withContext(videoBackground) { videos.freeBytes() }
+                if (freeBytes < RESERVED_BYTES) return stopRecording("Storage is full, video saved")
+            }
+        }
+    }
+
+    /** Stops and stores the recording, if there is one. Call with [steps] held, then [sync]. */
+    private suspend fun finish(reason: String?, cameraBroke: Boolean = false) {
+        val ended = recording ?: return
+        state = RecordState.SAVING
+        ticker?.cancel()
+        recording = null
+        level = null
+        val elapsed = ended.elapsedMs
+        session.stopRepeating()
+
+        val uri = ended.file.uri
+        var stopError: Throwable? = null
+        val info = withContext(videoBackground) {
+            ended.gpu?.let { runCatching { it.stop() } }
+            stopError = runCatching { ended.recorder.stop() }.exceptionOrNull()
+            runCatching { ended.recorder.release() }
+            ended.gpu?.release()
+            runCatching { ended.file.descriptor.close() }
+            // Published before checking it, so it's safe even if the app is killed now.
+            runCatching { videos.publish(uri) }.onFailure { log(LogLevel.ERROR, "Record", "Couldn't publish: $it") }
+            runCatching { videos.inspect(uri) }.onFailure { log(LogLevel.ERROR, "Record", "Unreadable video: $it") }
+                .getOrNull()
+        }
+        session.setup = null // it still points at the old recorder
+        if (stopError != null) log(LogLevel.WARN, "Record", "Stopping reported: $stopError")
+        if (reason != null) show(reason)
+
+        if (info != null) {
+            verify(ended, info, cameraBroke)
+            onSaved()
+        } else {
+            withContext(videoBackground) { videos.delete(uri) } // it can't be played
+            if (elapsed < 1000 && !cameraBroke && ended.gpu?.error == null) {
+                log(LogLevel.WARN, "Record", "Stopped after $elapsed ms, before there was anything to save")
+                show("Too short to save")
+            } else {
+                fail("The video couldn't be saved", stopError)
+                planFailed(ended.plan, "no playable video after $elapsed ms: ${ended.gpu?.error ?: stopError}")
+            }
+        }
+        state = RecordState.IDLE
+        refreshStatus()
+    }
+
+    // After a recording: did it work, and if not, what now?
+
+    private fun verify(ended: Recording, info: VideoInfo, cameraBroke: Boolean) {
+        val plan = ended.plan
+        val check = checkVideo(
+            plan, info, ended.watcher.sensorFps, ended.gpu?.frames, ended.gpu?.error, cameraBroke
+        )
+        log(if (check.suspicious) LogLevel.WARN else LogLevel.INFO, "Verify", check.report)
+        if (check.problem != null) planFailed(plan, check.problem) else if (check.conclusive) planWorked(plan)
+    }
+
+    private fun planWorked(plan: RecordPlan) {
+        val failed = planner.rememberSuccess(plan)
+        if (failed.isNotEmpty()) log(
+            LogLevel.WARN, "Cause", "${plan.option.title} ${plan.codec.label} failed ${failed.joinToString { it.label }}, " +
+                "but works ${plan.path.label}.\n${explainPaths(plan.option, failed, plan.path)}"
+        )
+    }
+
+    /** A recording came out wrong. The next one is made another way, or at another size if none is left. */
+    private fun planFailed(plan: RecordPlan, why: String) {
+        val title = plan.option.fullTitle
+        if (planner.hasWorked(plan)) {
+            log(LogLevel.ERROR, "Fallback", "$plan failed: $why. It worked before, so it stays")
+            return show("$title had a problem this time")
+        }
+        planner.rememberFailure(plan)
+        val left = planner.pathsLeft(plan)
+        if (left.isEmpty()) return revertTo(planner.revertPlan(plan), plan, why)
+        log(LogLevel.ERROR, "Fallback", "$plan failed: $why. Next time: ${left.first().label}")
+        show("$title failed, record again to try another way")
+    }
+
+    /** Every way failed. The size stays on offer, but the last one that worked is selected. */
+    private fun revertTo(target: RecordPlan?, plan: RecordPlan, why: String) {
+        log(
+            LogLevel.ERROR, "Cause", "${plan.option.title} ${plan.codec.label} failed: $why. " +
+                "${explainPaths(plan.option, planner.failedPathsOf(plan), null)}\nBack to ${target?.option?.title}"
+        )
+        if (target == null) return show("${plan.option.fullTitle} failed")
+        useSettingsOf(target)
+        show("${plan.option.fullTitle} ${plan.codec.label} failed, back to ${target.option.title}")
+    }
+
+    /** Something started, but only after other plans didn't. */
+    private fun fellBack(asked: RecordPlan, plan: RecordPlan, errors: Map<RecordPlan, Exception>) {
+        val error = errors.values.first()
+        when {
+            // The same thing works without sound, so the microphone was the problem, not the size.
+            asked.sound && !plan.sound -> {
+                log(LogLevel.WARN, "Fallback", "Recording $plan because sound failed: $error")
+                useSettingsOf(plan)
+                show("Microphone failed, recording without sound")
+            }
+            asked.sameSizeAs(plan) && asked.bitrate != plan.bitrate -> {
+                log(LogLevel.WARN, "Fallback", "${mbpsLabel(asked.bitrate)} failed, using ${mbpsLabel(plan.bitrate)}: $error")
+                useSettingsOf(plan)
+                show("That bitrate failed, using ${mbpsLabel(plan.bitrate)}")
+            }
+            else -> {
+                errors.keys.filter { it.sameSizeAs(asked) && it.path != plan.path || !it.sameSizeAs(plan) }
+                    .filterNot(planner::hasWorked)
+                    .forEach(planner::rememberFailure)
+                if (!asked.sameSizeAs(plan)) revertTo(plan, asked, "$error")
+            }
+        }
+    }
+
+    private fun useSettingsOf(plan: RecordPlan) {
+        val facing = lens?.facing ?: return
+        val kept = plan.bitrate == bitrateFor(plan.option, plan.codec)
+        settings = settings.withSize(facing, plan.option.key).copy(
+            codec = plan.codec,
+            // It only started without the remembered bitrate, so forget that one.
+            bitrates = if (kept) settings.bitrates else settings.bitrates - (facing to plan.codec)
+        )
+        store.save(settings)
+    }
+
+    // Messages and logging
+
+    private fun fail(text: String, error: Throwable? = null) {
+        log(LogLevel.ERROR, "Video", if (error == null) text else "$text: $error")
+        show(text)
+    }
+
+    private fun show(text: String) {
+        message = UserMessage((message?.id ?: 0) + 1, text)
+    }
+
+    override fun dismissMessage() {
+        message = null
+    }
+
+    private fun log(level: LogLevel, tag: String, text: String) =
+        AppLog.write(level, tag, text, lens?.cameraId, describeSettings())
+
+    private fun describeSettings() = listOf(
+        "video=${option?.key}", "codec=${codec.label}", "bitrate=${mbpsLabel(bitrate)}", "mic=$hasMic",
+        "stock=$stockProcessing", "stabilise=${settings.stabilise && canStabilise}", "torch=$torch",
+        "zoom=%.2f".format(zoom), "exposure=${manualExposure ?: "auto"}", "lock=${activeLock ?: "none"}"
+    ).joinToString(" ")
+}

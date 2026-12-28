@@ -14,12 +14,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.example.camerax86.data.AppLog
-import com.example.camerax86.data.LogLevel
+import com.example.camerax86.logging.AppLog
+import com.example.camerax86.logging.LogLevel
+import com.example.camerax86.photo.PhotoCamera
+import com.example.camerax86.ui.CameraApp
+import com.example.camerax86.video.VideoCamera
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val camera by lazy { PhotoCamera(this) }
-    private val video by lazy { VideoCamera(this, onSaved = camera::refreshLastPhoto) }
+    private val video by lazy { VideoCamera(this, onSaved = camera.gallery::refresh) }
 
     /** Set by the camera screen while the volume buttons should act as the shutter. */
     private var onShutterKey: (() -> Unit)? = null

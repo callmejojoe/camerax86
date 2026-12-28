@@ -5,13 +5,9 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Camera body, with the lens and the dot cut out -->
+    <!-- Camera body, with the ring around the lens and the dot cut out -->
     <path
         android:fillColor="@color/ic_launcher_foreground"
         android:fillType="evenOdd"
-        android:pathData="M47,32 h14 a2,2 0 0 1 1.7,0.95 L65,37 H70 a5,5 0 0 1 5,5 V68 a5,5 0 0 1 -5,5 H38 a5,5 0 0 1 -5,-5 V42 a5,5 0 0 1 5,-5 H43 L45.3,32.95 A2,2 0 0 1 47,32 z M54,43 a12,12 0 1 0 0,24 a12,12 0 1 0 0,-24 z M54,47.5 a7.5,7.5 0 1 1 0,15 a7.5,7.5 0 1 1 0,-15 z M68,41.8 a2,2 0 1 0 0,4 a2,2 0 1 0 0,-4 z" />
-    <!-- Chip pins: left, right, bottom -->
-    <path
-        android:fillColor="@color/ic_launcher_foreground"
-        android:pathData="M28.5,45.5 h3 v4 h-3 a2,2 0 0 1 0,-4 z M28.5,53 h3 v4 h-3 a2,2 0 0 1 0,-4 z M28.5,60.5 h3 v4 h-3 a2,2 0 0 1 0,-4 z M79.5,45.5 h-3 v4 h3 a2,2 0 0 0 0,-4 z M79.5,53 h-3 v4 h3 a2,2 0 0 0 0,-4 z M79.5,60.5 h-3 v4 h3 a2,2 0 0 0 0,-4 z M44.5,74.5 v3 a2,2 0 0 0 4,0 v-3 z M52,74.5 v3 a2,2 0 0 0 4,0 v-3 z M59.5,74.5 v3 a2,2 0 0 0 4,0 v-3 z" />
+        android:pathData="M46,33 h16 a3,3 0 0 1 2.5,1.35 L67.6,39 H73 a6,6 0 0 1 6,6 V69 a6,6 0 0 1 -6,6 H35 a6,6 0 0 1 -6,-6 V45 a6,6 0 0 1 6,-6 H40.4 L43.5,34.35 A3,3 0 0 1 46,33 z M54,43.5 a13,13 0 1 0 0,26 a13,13 0 1 0 0,-26 z M54,48 a8.5,8.5 0 1 1 0,17 a8.5,8.5 0 1 1 0,-17 z M72,43.5 a2,2 0 1 0 0,4 a2,2 0 1 0 0,-4 z" />
 </vector>

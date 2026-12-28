@@ -1,66 +1,58 @@
 <p align="center">
-  <img src="art/icon.svg" width="128" alt="camerax86 icon: a camera with the pins of a computer chip">
+  <img src="art/icon.svg" width="128" alt="camerax86 icon: a camera">
 </p>
 
 # camerax86
 
 An optimistic project to improve the camera experience on my humble Android phone.
 
-It's a photo and video app that asks each lens what it can really do and only shows those
-controls. It's an early version (0.1.0), and the interface is still temporary.
+A photo and video app that asks each lens what it can really do and only shows those controls.
+It's an early version (0.1.0), and the interface is still temporary.
 
-## Features
+- **Photo**: JPEG, PNG or DNG at the lens's largest size, flash, timer, grid, mirrored selfies
+- **Video**: 2K, 1080p and 720p at 30 fps, in H.264, HEVC, AV1 or MPEG-4, with adjustable bitrate
+- **Both**: tap to focus, hold to lock, zoom, manual ISO and shutter speed, accent colours, in-app logs
 
-**Photo**
-- JPEG, PNG or DNG (RAW), at any resolution the camera offers
-- Flash, a 3 or 10 second timer, a grid and mirrored selfies
-- The phone's own noise reduction and sharpening can be turned off
+## Build
 
-**Video**
-- H.264, HEVC, AV1 or MPEG-4 in an MP4, with adjustable bitrate
-- 480p to 1080p at up to 30 fps, plus 2K, open gate, 1080p60 and 720p120 where the phone allows it
-- Pause and resume, torch, stabilisation and a sound level meter
-
-**Both**
-- Tap to focus, hold to lock focus and exposure, pinch to zoom, slide to adjust exposure
-- The volume buttons work as the shutter
-- Logs you can search and copy inside the app, including crashes
-
-What you see depends on your phone. DNG only appears after a test capture has worked, and video
-sizes marked "(test)" are ones the phone hints at but doesn't promise. If a setting fails, the app
-goes back to one that worked.
-
-## Install
-
-There are no ready-made APKs yet, so you have to build it. You need the Android SDK (API 37) and a
-phone with Android 10 or newer with USB debugging turned on.
+You need the Android SDK (API 37) and a phone with Android 10 or newer.
 
 ```sh
-git clone https://github.com/callmejojoe/camerax86.git
-cd camerax86
-./gradlew installDebug
+./gradlew installDebug                                  # build and install
+./gradlew --offline assembleDebug testDebugUnitTest     # build and test without a network
 ```
 
-If Gradle can't find the SDK, set `ANDROID_HOME` or open the project in Android Studio once.
+The offline build works once Gradle has downloaded everything. If it can't find the SDK, set
+`ANDROID_HOME`. Photos are saved in `Pictures/camerax86` and videos in `Movies/camerax86`.
 
-The app needs the camera permission. The microphone is optional: without it, videos have no sound.
-Photos are saved in `Pictures/camerax86` and videos in `Movies/camerax86`.
+## Structure
 
-## Development
+Kotlin and Jetpack Compose. Photos use CameraX; video uses Camera2 and MediaRecorder directly.
+Everything is in `app/src/main/kotlin/com/example/camerax86/`:
 
-It's written in Kotlin with Jetpack Compose. Photos use CameraX; video uses Camera2 and
-MediaRecorder directly.
-
-| To change | Look in |
+| Folder | What it does |
 | --- | --- |
-| Photo capture | `CameraController.kt` |
-| Video recording | `VideoCamera.kt` |
-| Which video sizes are offered | `VideoOptions.kt` |
-| The interface | `CameraScreen.kt`, `CameraSheets.kt` |
-| Your own photo processing | `ProcessingProfile.kt` |
-| The icon | `art/icon.svg`, then copy the paths to `ic_launcher_foreground.xml` |
+| `ui/` | The screens. `CameraScreen.kt` puts the parts together |
+| `photo/` | `PhotoCamera.kt` runs photo mode; capture, storage and gallery are beside it |
+| `video/` | `VideoCamera.kt` runs video mode. `VideoSession.kt` is the camera, `VideoPlanner.kt` picks how to record and what to fall back to |
+| `processing/` | Your own photo processing |
+| `capabilities/` | Everything the lenses and encoders say they can do |
+| `settings/` | What the user picked, and saving it |
+| `logging/` | The log behind Settings > View logs |
+| `camera/` | What photo and video share |
 
-Run the unit tests with `./gradlew testDebugUnitTest`.
+**Add a processing profile:** create a `ProcessingProfile` in its own file in `processing/` and append
+it to the list in `ProcessingProfiles.kt`. It then shows up in the settings when stock processing is off.
 
-If something doesn't work on your phone, open Settings > View logs in the app, tap Copy and paste
-the result into an issue.
+**Bring back a video size:** the disabled ones are commented out in `video/VideoOptions.kt`, with the reasons.
+
+## Known device limits
+
+From the only phone it's tested on, an itel P661N (Android 13, MediaTek MT6833):
+
+- Both cameras list at most 30 fps and no high speed mode, so slow motion is disabled.
+- No RAW, so DNG isn't offered.
+- The front camera has fixed focus and no flash.
+
+If something doesn't work on your phone, open Settings > View logs, tap Copy and paste the result into
+an issue.
