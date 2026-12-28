@@ -47,6 +47,20 @@ class LookTest {
     }
 
     @Test
+    fun liteStaysLiteWhateverHappensToIt() {
+        val lite = everything.lite()
+        assertTrue(lite != everything)
+        assertEquals(everything, lite.lite(false))
+        assertTrue(lite.with(LookProperty.CONTRAST, 3f).lite)
+        assertTrue(lite.without(setOf(LookProperty.CLARITY)).lite)
+        assertEquals(everything.uniforms().mapValues { it.value.toList() }, lite.uniforms().mapValues { it.value.toList() })
+        prefs.putLook(lite)
+        assertEquals(lite, prefs.readLook())
+        assertEquals(XLookProfile.look, XLookLiteProfile.look?.lite(false))
+        assertEquals("x-look-lite", XLookLiteProfile.id)
+    }
+
+    @Test
     fun valuesStayInRange() = assertEquals(2f, Look(LookProperty.EXPOSURE to 9f)[LookProperty.EXPOSURE])
 
     @Test

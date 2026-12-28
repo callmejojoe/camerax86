@@ -128,7 +128,7 @@ private class LookProcessor(private val onError: (Throwable) -> Unit) : SurfaceP
             val width = output.target.size.width
             val height = output.target.size.height
             shader?.apply {
-                if (needsSurroundings(look)) readSurroundings(name, matrix, width, height)
+                if (needsSurroundings(look)) readSurroundings(name, matrix, width, height, look.lite)
                 draw(name, matrix, look, width, height, scale = maxOf(width, height).toFloat() / photoLength)
             }
             egl?.show(output.window)

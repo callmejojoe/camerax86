@@ -12,4 +12,7 @@ class ProcessingProfile(
 ) {
     /** Gets the upright photo off the main thread. Null if there is nothing to change. */
     val process: ((Bitmap) -> Bitmap)? get() = look?.takeUnless { it.isNeutral }?.let { it::apply }
+
+    /** Nearly the same picture, but fast enough to record. */
+    fun lite() = ProcessingProfile("$id-lite", "$label-lite", look?.lite())
 }

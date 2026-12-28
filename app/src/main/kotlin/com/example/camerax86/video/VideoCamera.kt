@@ -24,6 +24,7 @@ import androidx.lifecycle.lifecycleScope
 import com.example.camerax86.camera.CameraControls
 import com.example.camerax86.camera.ManualExposure
 import com.example.camerax86.camera.UserMessage
+import com.example.camerax86.camera.WhiteBalanceControl
 import com.example.camerax86.camera.exposureOf
 import com.example.camerax86.camera.mbpsLabel
 import com.example.camerax86.capabilities.LensCaps
@@ -100,8 +101,11 @@ class VideoCamera(
     private var changingLens by mutableStateOf(false)
     private var recording by mutableStateOf<Recording?>(null)
 
-    private val session = VideoSession(context, ::currentControls, ::onCameraLost, ::log)
+    private val session: VideoSession = VideoSession(context, ::currentControls, ::onCameraLost, ::log)
     private val focus = VideoFocus(scope, session, hasManualExposure = { manualExposure != null }, ::log)
+    override val whiteBalance: WhiteBalanceControl = WhiteBalanceControl(
+        scope, { lens }, { session.lastResult }, { session.applyControls() }, ::show, ::log
+    )
     private val planner = VideoPlanner(store, { caps }, ::bitrateFor)
 
     override var lens by mutableStateOf<LensCaps?>(null)
@@ -176,7 +180,7 @@ class VideoCamera(
         owner.lifecycle.addObserver(lifecycleObserver)
         owner.lifecycleScope.launch {
             // Another choice of effects deserves another try. Other sliders don't cost anything.
-            snapshotFlow { wantedLook.expensiveEffects }.collect { reducedEffects = emptySet() }
+            snapshotFlow { wantedLook.expensiveEffects to wantedLook.lite }.collect { reducedEffects = emptySet() }
         }
         owner.lifecycleScope.launch {
             snapshotFlow { Triple(wantedLook, reducedEffects, option) }.collect { gpu?.let(::showLook) }
@@ -267,6 +271,7 @@ class VideoCamera(
         zoom = 1f
         manualChoice = null
         torch = false
+        whiteBalance.reset()
     }
 
     private fun changeLensWhileRecording(to: LensCaps) {
@@ -387,10 +392,11 @@ class VideoCamera(
         }
         if (recording == null) reducedEffects = emptySet() // or the video would change back and forth
         showLook(gpu)
+        whiteBalance.renewLock()
         session.startStream(device, want, input)
         renewLock()
         fpsWatcher?.cancel()
-        fpsWatcher = scope.launch { watchFps(gpu, want.fps?.upper ?: 30) }
+        fpsWatcher = session.watcher?.let { scope.launch { watchFps(gpu, it, want.fps?.upper ?: 30) } }
     }
 
     private fun showLook(gpu: GpuPath) {
@@ -399,12 +405,12 @@ class VideoCamera(
     }
 
     /** Gives up one expensive effect after another for as long as the phone can't keep up. */
-    private suspend fun watchFps(gpu: GpuPath, fps: Int) {
+    private suspend fun watchFps(gpu: GpuPath, camera: VideoSession.Watcher, fps: Int) {
         val guard = FpsGuard(fps)
         var reported = false
         while (true) {
             delay(2000)
-            if (!guard.isTooSlow(gpu.drawn)) continue
+            if (!guard.isTooSlow(gpu.drawn, camera.total)) continue
             val effect = (wantedLook.expensiveEffects - reducedEffects).firstOrNull()
             if (effect == null) {
                 if (!reported) log(LogLevel.WARN, "Effects", "Below $fps fps, with no expensive effect to turn off")
@@ -505,7 +511,8 @@ class VideoCamera(
     // Zoom, exposure and focus
 
     private fun currentControls(): RequestControls = RequestControls(
-        zoom, manualExposure, focus.point, focus.exposureLocked, torch, settings.stabilise, stockProcessing
+        zoom, manualExposure, focus.point, focus.exposureLocked, torch, settings.stabilise, stockProcessing,
+        whiteBalance
     )
 
     override fun changeZoom(ratio: Float) {
@@ -864,6 +871,6 @@ class VideoCamera(
         "stock=$stockProcessing", "profile=${profile.id}",
         "reduced=${reducedEffects.joinToString("+") { it.key }.ifEmpty { "none" }}", "stabilise=${settings.stabilise && canStabilise}", "torch=$torch",
         "mirror=${settings.mirror && canMirror}",
-        "zoom=%.2f".format(zoom), "exposure=${manualExposure ?: "auto"}", "lock=${activeLock ?: "none"}"
+        "zoom=%.2f".format(zoom), "exposure=${manualExposure ?: "auto"}", "wb=${whiteBalance.current}", "lock=${activeLock ?: "none"}"
     ).joinToString(" ")
 }

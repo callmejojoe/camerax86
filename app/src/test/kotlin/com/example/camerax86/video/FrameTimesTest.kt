@@ -74,13 +74,15 @@ class FrameTimesTest {
     }
 
     /** Asks every two seconds, as in the app, and returns what it says each time. */
-    private fun guarded(vararg fps: Int): List<Boolean> {
+    private fun guarded(vararg fps: Int, camera: Int = 30): List<Boolean> {
         val guard = FpsGuard(30)
         var count = FrameCount(1, 0, 1)
-        guard.isTooSlow(count)
+        var delivered = 1
+        guard.isTooSlow(count, delivered)
         return fps.map {
             count = FrameCount(count.frames + it * 2, 0, count.time + 2_000_000_000)
-            guard.isTooSlow(count)
+            delivered += camera * 2
+            guard.isTooSlow(count, delivered)
         }
     }
 
@@ -93,12 +95,16 @@ class FrameTimesTest {
     }
 
     @Test
+    fun aSlowCameraIsNotBlamedOnTheEffects() =
+        assertEquals(listOf(false, false, false), guarded(24, 24, 24, camera = 24))
+
+    @Test
     fun aCameraThatIsBeingChangedIsNotSlow() {
         val guard = FpsGuard(30)
-        guard.isTooSlow(FrameCount(100, 0, 9_000_000_000))
-        assertEquals(false, guard.isTooSlow(FrameCount()))
-        assertEquals(false, guard.isTooSlow(FrameCount(10, 0, 5_000_000_000)))
-        assertEquals(false, guard.isTooSlow(FrameCount(10, 0, 5_000_000_000)))
+        guard.isTooSlow(FrameCount(100, 0, 9_000_000_000), 100)
+        assertEquals(false, guard.isTooSlow(FrameCount(), 160))
+        assertEquals(false, guard.isTooSlow(FrameCount(10, 0, 5_000_000_000), 220))
+        assertEquals(false, guard.isTooSlow(FrameCount(10, 0, 5_000_000_000), 280))
     }
 
     @Test

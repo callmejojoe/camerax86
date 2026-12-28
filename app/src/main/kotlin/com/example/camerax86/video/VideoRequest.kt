@@ -10,6 +10,8 @@ import android.util.Size
 import android.view.Surface
 import androidx.camera.core.CameraSelector
 import com.example.camerax86.camera.ManualExposure
+import com.example.camerax86.camera.RequestOptions
+import com.example.camerax86.camera.WhiteBalanceControl
 import com.example.camerax86.capabilities.VideoCaps
 import kotlin.math.roundToInt
 
@@ -23,7 +25,8 @@ class RequestControls(
     val exposureLocked: Boolean,
     val torch: Boolean,
     val stabilise: Boolean,
-    val stockProcessing: Boolean
+    val stockProcessing: Boolean,
+    val whiteBalance: WhiteBalanceControl
 )
 
 fun buildVideoRequest(
@@ -53,6 +56,10 @@ fun buildVideoRequest(
     }
     if (lens.hasExposureCompensation) request.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, 0)
     if (lens.canLockExposure) request.set(CaptureRequest.CONTROL_AE_LOCK, controls.exposureLocked)
+
+    controls.whiteBalance.addTo(object : RequestOptions {
+        override fun <T : Any> set(key: CaptureRequest.Key<T>, value: T) = request.set(key, value)
+    })
 
     if (caps.hasZoomRatio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         request.set(CaptureRequest.CONTROL_ZOOM_RATIO, controls.zoom)

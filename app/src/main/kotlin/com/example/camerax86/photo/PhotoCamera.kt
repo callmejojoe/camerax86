@@ -38,7 +38,10 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import com.example.camerax86.camera.CameraControls
 import com.example.camerax86.camera.ManualExposure
+import com.example.camerax86.camera.RequestOptions
 import com.example.camerax86.camera.UserMessage
+import com.example.camerax86.camera.WhiteBalance
+import com.example.camerax86.camera.WhiteBalanceControl
 import com.example.camerax86.camera.awaitCameraFree
 import com.example.camerax86.camera.exposureOf
 import com.example.camerax86.capabilities.LensCaps
@@ -62,7 +65,7 @@ import com.example.camerax86.processing.ProcessingProfile
 import com.example.camerax86.processing.ProcessingProfiles
 import com.example.camerax86.processing.Look
 import com.example.camerax86.processing.PreviewEffect
-
+import kotlinx.coroutines.MainScope
 
 /**
  * Preview, camera controls and photo saving. The public state is Compose state, so the UI just
@@ -101,6 +104,9 @@ class PhotoCamera(private val context: Context) : CameraControls {
     override var message by mutableStateOf<UserMessage?>(null)
         private set
 
+    override val whiteBalance: WhiteBalanceControl = WhiteBalanceControl(
+        MainScope(), { lens }, { lastFrame }, ::applyManualControls, ::show, ::log
+    )
     val gallery = Gallery(context, photos, main, ::show, ::fail, ::log)
     private val capture = PhotoCapture(context, photos, main, ::onPhotoSaved, ::onPhotoFailed, ::fail)
 
@@ -255,7 +261,9 @@ class PhotoCamera(private val context: Context) : CameraControls {
         if (lens.facing != this.lens?.facing) {
             zoom = 1f
             manualExposure = null
+            whiteBalance.reset()
         }
+        whiteBalance.renewLock()
         this.lens = lens
         activeLock = null
         previewResult = null
@@ -315,7 +323,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
     private fun restoreControls(camera: Camera) {
         camera.cameraInfo.zoomState.value?.let { zoomRange = it.minZoomRatio..it.maxZoomRatio }
         if (zoom != 1f) changeZoom(zoom)
-        if (manualExposure != null) applyManualExposure()
+        if (manualExposure != null || whiteBalance.current != WhiteBalance.Auto) applyManualControls()
     }
 
     // Failure handling
@@ -450,6 +458,14 @@ class PhotoCamera(private val context: Context) : CameraControls {
         update(settings.copy(profileId = CustomProfile.id, look = look))
     }
 
+    /** Adds the faster version of a preset and selects it. */
+    fun addLitePreset(name: String, of: ProcessingProfile) {
+        val preset = store.presets.add(name, (of.look ?: return).lite())
+        presets = store.presets.load()
+        update(settings.copy(profileId = preset.id))
+        log(LogLevel.INFO, "Presets", "Saved ${preset.label}: ${preset.look}")
+    }
+
     fun renamePreset(id: String, name: String) {
         store.presets.rename(id, name)
         presets = store.presets.load()
@@ -492,35 +508,41 @@ class PhotoCamera(private val context: Context) : CameraControls {
         val shutters = shutterRange ?: return
         if (camera == null) return
         manualExposure = ManualExposure(exposure.iso.coerceIn(isos), exposure.shutter.coerceIn(shutters))
-        applyManualExposure()
+        applyManualControls()
     }
 
     override fun resetExposure() {
         log(LogLevel.INFO, "Exposure", "Back to automatic")
         manualExposure = null
-        applyManualExposure()
+        applyManualControls()
         if (lens?.hasExposureCompensation == true) camera?.cameraControl?.setExposureCompensationIndex(0)
             ?.onFailure { fail("Exposure didn't change", it) }
         if (activeLock != null) unlock()
     }
 
-    /** Applies to the preview and the photo, on top of what CameraX sets. */
-    private fun applyManualExposure() {
+    /** Exposure and white balance, for the preview and the photo, on top of what CameraX sets. */
+    private fun applyManualControls() {
         val control = Camera2CameraControl.from(camera?.cameraControl ?: return)
         val exposure = manualExposure
-        val future = if (exposure == null) control.clearCaptureRequestOptions() else control.setCaptureRequestOptions(
-            CaptureRequestOptions.Builder()
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-                .setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, exposure.iso)
-                .setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure.shutter)
-                .setCaptureRequestOption(
-                    CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposure.shutter, 1_000_000_000L / 30)
-                )
-                .build()
-        )
-        future.onFailure {
-            fail("Exposure didn't change", it)
+        val options = CaptureRequestOptions.Builder()
+        if (exposure != null) options
+            .setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            .setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, exposure.iso)
+            .setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure.shutter)
+            .setCaptureRequestOption(
+                CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposure.shutter, 1_000_000_000L / 30)
+            )
+        // Automatic is what CameraX does by itself.
+        if (whiteBalance.current != WhiteBalance.Auto) whiteBalance.addTo(object : RequestOptions {
+            override fun <T : Any> set(key: CaptureRequest.Key<T>, value: T) {
+                options.setCaptureRequestOption(key, value)
+            }
+        })
+        // Replaces everything that was set before.
+        control.setCaptureRequestOptions(options.build()).onFailure {
+            fail("Exposure or white balance didn't change", it)
             manualExposure = null
+            whiteBalance.reset()
         }
     }
 
@@ -707,6 +729,6 @@ class PhotoCamera(private val context: Context) : CameraControls {
         "size=$photoSize", "format=$format", "flash=$flash", "timer=${settings.timer.seconds}s",
         "stock=$stockProcessing", "profile=${profile.id}", "zoom=%.2f".format(zoom),
         "exposure=${manualExposure ?: "auto"}",
-        "mirror=${settings.mirrorSelfie && canMirror}", "lock=${activeLock ?: "none"}"
+        "mirror=${settings.mirrorSelfie && canMirror}", "wb=${whiteBalance.current}", "lock=${activeLock ?: "none"}"
     ).joinToString(" ")
 }

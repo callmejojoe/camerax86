@@ -10,7 +10,9 @@ class JSONObject() {
 
     fun put(key: String, value: Any?) = apply { if (value == null) values -= key else values[key] = value }
     fun put(key: String, value: Double) = put(key, value as Any)
+    fun put(key: String, value: Boolean) = put(key, value as Any)
     fun has(key: String) = key in values
+    fun getBoolean(key: String): Boolean = find(key) as? Boolean ?: throw JSONException("$key isn't a boolean")
     private fun find(key: String) = values[key] ?: throw JSONException("No value for $key")
     fun getString(key: String): String = find(key).toString()
     fun getDouble(key: String): Double = (find(key) as? Number)?.toDouble() ?: throw JSONException("$key isn't a number")
@@ -57,6 +59,7 @@ private class Parser(private val json: String) {
         }
         '[' -> JSONArray().also { result -> list(']') { result.put(value()) } }
         '"' -> string()
+        't', 'f' -> json.startsWith("true", at).also { at += if (it) 4 else 5 }
         else -> Regex("-?[0-9.]+([eE][-+]?[0-9]+)?").matchAt(json, at)?.value
             ?.also { at += it.length }?.toDoubleOrNull() ?: wrong()
     }

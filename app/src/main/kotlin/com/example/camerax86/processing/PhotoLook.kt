@@ -48,7 +48,7 @@ private fun Look.draw(photo: Bitmap, tiles: List<Tile>): Bitmap {
         val small = shrink(photo)
         upload(small, source)
         if (small !== photo) small.recycle()
-        shader.readSurroundings(source, UNCHANGED, photo.width, photo.height)
+        shader.readSurroundings(source, UNCHANGED, photo.width, photo.height, lite)
     }
     // The first tile is the largest.
     val output = GlCanvas(tiles.first().width, tiles.first().height)

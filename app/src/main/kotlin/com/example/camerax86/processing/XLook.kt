@@ -29,3 +29,5 @@ val XLookProfile = ProcessingProfile(
         LookProperty.SHARPNESS_RADIUS to 1.3f
     )
 )
+
+val XLookLiteProfile = XLookProfile.lite()

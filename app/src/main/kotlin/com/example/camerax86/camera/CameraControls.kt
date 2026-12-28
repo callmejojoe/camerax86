@@ -33,6 +33,7 @@ interface CameraControls {
     val manualExposure: ManualExposure?
     /** "AE/AF LOCK" or similar while locked, otherwise null. */
     val activeLock: String?
+    val whiteBalance: WhiteBalanceControl
     val message: UserMessage?
 
     fun dismissMessage()

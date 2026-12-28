@@ -10,7 +10,9 @@ fun describeModes(r: CaptureResult) =
         "AE state=${r.get(CaptureResult.CONTROL_AE_STATE)}, " +
         "AF state=${r.get(CaptureResult.CONTROL_AF_STATE)}, " +
         "ISO=${r.get(CaptureResult.SENSOR_SENSITIVITY)}, " +
-        "exposure=${r.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { it / 1000 }}us"
+        "exposure=${r.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { it / 1000 }}us, " +
+        "AWB mode=${r.get(CaptureResult.CONTROL_AWB_MODE)} state=${r.get(CaptureResult.CONTROL_AWB_STATE)}, " +
+        "gains=${r.get(CaptureResult.COLOR_CORRECTION_GAINS)}"
 
 fun noiseReductionName(mode: Int?) = when (mode) {
     null -> "not reported"

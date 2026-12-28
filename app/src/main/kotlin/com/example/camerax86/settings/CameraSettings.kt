@@ -80,10 +80,12 @@ fun SharedPreferences.readLook(): Look {
         LookProperty.TEMPERATURE to getFloat("warmth", 0f) * 500
     )
     return Look(*LookProperty.entries.map { it to getFloat("look_${it.key}", old[it] ?: it.neutral) }.toTypedArray())
+        .lite(getBoolean("look_lite", false))
 }
 
 fun SharedPreferences.Editor.putLook(look: Look) {
     LookProperty.entries.forEach { putFloat("look_${it.key}", look[it]) }
+    putBoolean("look_lite", look.lite)
     listOf("saturation", "contrast", "warmth").forEach(::remove)
 }
 

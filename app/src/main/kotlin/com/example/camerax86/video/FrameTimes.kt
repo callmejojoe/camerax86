@@ -16,21 +16,27 @@ data class FrameCount(val frames: Int = 0, val missed: Int = 0, val time: Long =
     }
 }
 
-/** Needs to be asked regularly whether the video keeps up with [fps]. */
+/** Needs to be asked regularly whether drawing keeps up with a camera that delivers [fps]. */
 class FpsGuard(private val fps: Int) {
     private var before: FrameCount? = null
+    private var deliveredBefore = 0
     private var slowInARow = 0
 
     /**
      * True once it was too slow twice in a row, since a single hiccup is normal when a recording
      * starts. After that it begins afresh, so whatever was done about it gets time to help.
+     *
+     * @param delivered how many frames the camera has made so far. If those are few, drawing isn't to blame
      */
-    fun isTooSlow(now: FrameCount): Boolean {
+    fun isTooSlow(now: FrameCount, delivered: Int): Boolean {
         val earlier = before
+        val fromCamera = delivered - deliveredBefore
         before = now
+        deliveredBefore = delivered
         // No new frames at all means that the camera is being changed.
-        val measurable = earlier != null && earlier.frames > 0 && now.time > earlier.time
-        slowInARow = if (measurable && now.fpsSince(earlier) < fps * 0.95) slowInARow + 1 else 0
+        val slow = earlier != null && earlier.frames > 0 && now.time > earlier.time &&
+            now.fpsSince(earlier) < fps * 0.95 && now.frames - earlier.frames < fromCamera * 0.96
+        slowInARow = if (slow) slowInARow + 1 else 0
         if (slowInARow < 2) return false
         before = null
         slowInARow = 0

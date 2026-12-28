@@ -26,6 +26,16 @@ class PresetStoreTest {
     }.toTypedArray())
 
     @Test
+    fun litePresetsStayLiteAndOlderOnesStayFull() {
+        val prefs = FakePreferences()
+        val look = Look(LookProperty.SATURATION to 20f).lite()
+        PresetStore(prefs).add("Fast", look)
+        assertEquals(look, PresetStore(prefs).load().single().look)
+        prefs.values["presets"] = """[{"id": "preset_1", "name": "Old", "look": {"saturation": 20.0}}]"""
+        assertEquals(look.lite(false), PresetStore(prefs).load().single().look)
+    }
+
+    @Test
     fun nothingSavedMeansNoPresets() = assertTrue(store().load().isEmpty())
 
     @Test

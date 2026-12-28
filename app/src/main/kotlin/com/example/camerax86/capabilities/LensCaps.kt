@@ -3,6 +3,7 @@ package com.example.camerax86.capabilities
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.params.ColorSpaceTransform
 import android.util.DisplayMetrics
 import android.util.Range
 import android.util.Size
@@ -11,6 +12,10 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.ImageCapture
+import com.example.camerax86.camera.Light
+import com.example.camerax86.camera.WhiteBalanceModel
+import com.example.camerax86.camera.modelFrom
+import com.example.camerax86.camera.referenceFor
 import com.example.camerax86.logging.edgeName
 import com.example.camerax86.logging.noiseReductionName
 import com.example.camerax86.settings.FlashMode
@@ -33,6 +38,11 @@ data class LensCaps(
     val canFocus: Boolean,
     val canMeterExposure: Boolean,
     val canLockExposure: Boolean,
+    val canLockWhiteBalance: Boolean,
+    /** Null unless the lens lets apps set white balance themselves. */
+    val whiteBalanceModel: WhiteBalanceModel?,
+    /** The camera's own settings for kinds of light. */
+    val lights: List<Light>,
     val canTurnOffNoiseReduction: Boolean,
     val canTurnOffEdge: Boolean,
     /** RAW is advertised. Whether it really works is decided by a test capture. */
@@ -98,6 +108,21 @@ fun readLensCaps(info: CameraInfo): LensCaps {
         rawSizes.isNotEmpty() && ImageCapture.OUTPUT_FORMAT_RAW in formats
     val zoom = info.zoomState.value
 
+    val awb = modes(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)
+    val awbLock = get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true
+    val manualColours = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING in capabilities &&
+        CameraMetadata.CONTROL_AWB_MODE_OFF in awb
+    val measured = modelFrom(
+        referenceFor(
+            get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1),
+            get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)?.toList()
+        ),
+        referenceFor(
+            get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt(),
+            get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)?.toList()
+        )
+    )
+
     return LensCaps(
         cameraId = camera2.cameraId,
         facing = info.lensFacing,
@@ -111,6 +136,9 @@ fun readLensCaps(info: CameraInfo): LensCaps {
         canFocus = afRegions > 0 && CameraMetadata.CONTROL_AF_MODE_AUTO in af,
         canMeterExposure = aeRegions > 0,
         canLockExposure = aeRegions > 0 && aeLock,
+        canLockWhiteBalance = awbLock,
+        whiteBalanceModel = if (manualColours) measured ?: WhiteBalanceModel.Typical else null,
+        lights = Light.entries.filter { it.mode in awb },
         canTurnOffNoiseReduction = CameraMetadata.NOISE_REDUCTION_MODE_OFF in noise,
         canTurnOffEdge = CameraMetadata.EDGE_MODE_OFF in edge,
         claimsRaw = claimsRaw,
@@ -125,6 +153,9 @@ fun readLensCaps(info: CameraInfo): LensCaps {
             flash unit=$flashUnit, offered=$flashModes
             EV=$evRange step $evStep
             ISO=$isos, shutter=$shutters ns, manual exposure=$manual
+            AWB modes=$awb, AWB lock=$awbLock, manual=$manualColours, temperatures ${
+                if (measured != null) "measured" else "estimated, this lens has no calibration"
+            }
             zoom=${zoom?.minZoomRatio}..${zoom?.maxZoomRatio}
             FPS=${get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.joinToString()}
             RAW advertised=$claimsRaw, RAW sizes=$rawSizes
@@ -132,6 +163,10 @@ fun readLensCaps(info: CameraInfo): LensCaps {
         """.trimIndent()
     )
 }
+
+/** Row by row. */
+private fun ColorSpaceTransform.toList() =
+    (0..2).flatMap { row -> (0..2).map { column -> getElement(column, row).toFloat() } }
 
 /**
  * Best preview size first: in the wanted shape, then not larger than the screen, then the sharpest.

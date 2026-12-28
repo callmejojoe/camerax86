@@ -75,7 +75,8 @@ fun VideoSettingsSheet(
                     video.update(settings.copy(stockProcessing = it))
                 }
                 if (video.reducedEffects.isNotEmpty()) Text(
-                    "Off to keep up the frame rate: ${video.reducedEffects.joinToString { it.label }}",
+                    "Off to keep up the frame rate: ${video.reducedEffects.joinToString { it.label }}. " +
+                        "Lite profiles are faster.",
                     style = MaterialTheme.typography.bodySmall
                 )
             }

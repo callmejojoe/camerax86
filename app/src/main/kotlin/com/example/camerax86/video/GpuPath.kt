@@ -138,7 +138,9 @@ class GpuPath(private val onError: () -> Unit) {
         val look = look // the same for both, even if it changes while this draws
         // Once for both, in the camera's own orientation, since they are turned differently.
         shader?.apply {
-            if (needsSurroundings(look)) readSurroundings(name, UNCHANGED, inputSize.width, inputSize.height)
+            if (needsSurroundings(look)) {
+                readSurroundings(name, UNCHANGED, inputSize.width, inputSize.height, look.lite)
+            }
         }
         // The recorder first, since a late frame matters less in the viewfinder.
         recording?.takeIf { feeding }?.let { record(it, time, look) }

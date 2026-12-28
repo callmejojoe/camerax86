@@ -99,6 +99,10 @@ class VideoSession(
         @Volatile var sensorFps = 0.0
             private set
 
+        /** Every frame of this session. */
+        @Volatile var total = 0
+            private set
+
         /** Starts measuring again. Call on [videoBackground]. */
         fun restart() {
             frames = 0
@@ -114,6 +118,7 @@ class VideoSession(
             if (time <= lastTime) return
             if (frames++ == 0) firstTime = time
             lastTime = time
+            total++
             if (time > firstTime) sensorFps = (frames - 1) * 1e9 / (time - firstTime)
         }
     }

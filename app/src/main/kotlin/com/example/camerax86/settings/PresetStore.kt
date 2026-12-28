@@ -14,7 +14,7 @@ import org.json.JSONObject
 private const val KEY = "presets"
 const val PRESET_NAME_LIMIT = 24
 
-/** The looks that the user saved, as JSON: `[{"id": …, "name": …, "look": {"exposure": 0.15, …}}]`. */
+/** The looks that the user saved, as JSON: `[{"id": …, "name": …, "look": {"exposure": 0.15, …}, "lite": true}]`. */
 class PresetStore(
     private val prefs: SharedPreferences,
     /** Told about every preset that can't be read. */
@@ -58,7 +58,10 @@ class PresetStore(
                 val value = preset.look?.get(property) ?: property.neutral
                 if (value != property.neutral) look.put(property.key, value.toDouble())
             }
-            list.put(JSONObject().put("id", preset.id).put("name", preset.label).put("look", look))
+            list.put(
+                JSONObject().put("id", preset.id).put("name", preset.label).put("look", look)
+                    .put("lite", preset.look?.lite == true)
+            )
         }
         prefs.edit { putString(KEY, list.toString()) }
     }
@@ -67,7 +70,11 @@ class PresetStore(
         val values = preset.getJSONObject("look")
         val look = LookProperty.entries.filter { values.has(it.key) }
             .map { it to values.getDouble(it.key).toFloat() }
-        return ProcessingProfile(preset.getString("id"), preset.getString("name"), Look(*look.toTypedArray()))
+        // Older versions had no lite looks.
+        val lite = preset.has("lite") && preset.getBoolean("lite")
+        return ProcessingProfile(
+            preset.getString("id"), preset.getString("name"), Look(*look.toTypedArray()).lite(lite)
+        )
     }
 }
 

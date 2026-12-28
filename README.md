@@ -12,7 +12,7 @@ It's an early version (0.1.0), and the interface is still temporary.
 - **Photo**: JPEG, PNG or DNG at the lens's largest size, flash, timer, grid, mirrored selfies
 - **Video**: 2K, 1080p and 720p at 30 fps, in H.264, HEVC, AV1 or MPEG-4, with adjustable bitrate, mirrored selfies and
   switching lenses while recording
-- **Both**: tap to focus, hold to lock, zoom, manual ISO and shutter speed, accent colours, in-app logs
+- **Both**: tap to focus, hold to lock, zoom, manual ISO and shutter speed, white balance, accent colours, in-app logs
 
 ## Build
 

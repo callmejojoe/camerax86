@@ -1,10 +1,12 @@
 package com.example.camerax86.ui
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -17,7 +19,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -54,6 +58,10 @@ import androidx.compose.ui.unit.sp
 import com.example.camerax86.R
 import com.example.camerax86.camera.CameraControls
 import com.example.camerax86.camera.ManualExposure
+import com.example.camerax86.camera.TemperatureRange
+import com.example.camerax86.camera.TintRange
+import com.example.camerax86.camera.WhiteBalance
+import com.example.camerax86.camera.WhiteBalanceControl
 import com.example.camerax86.camera.shutterLabel
 import kotlin.math.exp
 import kotlin.math.ln
@@ -72,22 +80,52 @@ private val ZoomTravel = 260.dp
 /** The controls have no background of their own, so this keeps them readable on a bright picture. */
 private val OnPicture = TextStyle(shadow = Shadow(Color.Black, Offset.Zero, blurRadius = 8f))
 
-/** Zoom and exposure, floating over the lower edge of the viewfinder. */
+private enum class Panel { EXPOSURE, WHITE_BALANCE }
+
+/** Zoom, exposure and white balance, floating over the lower edge of the viewfinder. */
 @Composable
 fun FloatingControls(camera: CameraControls, modifier: Modifier = Modifier) {
-    var showExposure by remember(camera, camera.lens) { mutableStateOf(false) }
+    var panel by remember(camera, camera.lens) { mutableStateOf<Panel?>(null) }
+    val balance = camera.whiteBalance
+    fun toggle(which: Panel) {
+        panel = if (panel == which) null else which
+    }
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (showExposure) ExposurePanel(camera, onDone = { showExposure = false })
+        when (panel) {
+            Panel.EXPOSURE -> ExposurePanel(camera, onDone = { panel = null })
+            Panel.WHITE_BALANCE -> WhiteBalancePanel(balance, onDone = { panel = null })
+            null -> Unit
+        }
         Box(Modifier.fillMaxWidth()) {
+            if (balance.isAvailable) PictureButton(
+                R.drawable.ic_white_balance, "White balance",
+                when (balance.current) {
+                    WhiteBalance.Auto -> "AUTO"
+                    WhiteBalance.Locked -> "LOCK"
+                    is WhiteBalance.Manual -> "M"
+                    is WhiteBalance.Preset -> "SET"
+                },
+                active = balance.current != WhiteBalance.Auto,
+                tapLabel = "Automatic white balance", holdLabel = "Temperature and tint",
+                onTap = {
+                    balance.automatic()
+                    if (panel == Panel.WHITE_BALANCE) panel = null
+                },
+                onHold = { toggle(Panel.WHITE_BALANCE) },
+                Modifier.align(Alignment.BottomStart).padding(start = 12.dp),
+                onDoubleTap = balance::lock
+            )
             ZoomControl(camera, Modifier.align(Alignment.BottomCenter))
             val lens = camera.lens
-            if (lens != null && (lens.hasExposureCompensation || camera.isoRange != null)) ExposureButton(
-                manual = camera.manualExposure != null,
+            val manual = camera.manualExposure != null
+            if (lens != null && (lens.hasExposureCompensation || camera.isoRange != null)) PictureButton(
+                R.drawable.ic_exposure, "Exposure", if (manual) "M" else "AUTO", active = manual,
+                tapLabel = "Automatic exposure", holdLabel = "ISO and shutter speed",
                 onTap = {
                     camera.resetExposure()
-                    showExposure = false
+                    if (panel == Panel.EXPOSURE) panel = null
                 },
-                onHold = { showExposure = !showExposure },
+                onHold = { toggle(Panel.EXPOSURE) },
                 Modifier.align(Alignment.BottomEnd).padding(end = 12.dp)
             )
         }
@@ -182,25 +220,82 @@ private fun ZoomControl(camera: CameraControls, modifier: Modifier) {
     }
 }
 
+/** @param state shown below the icon */
 @Composable
-private fun ExposureButton(manual: Boolean, onTap: () -> Unit, onHold: () -> Unit, modifier: Modifier) {
-    val color = if (manual) MaterialTheme.colorScheme.primary else Color.White
+private fun PictureButton(
+    @DrawableRes icon: Int,
+    name: String,
+    state: String,
+    active: Boolean,
+    tapLabel: String,
+    holdLabel: String,
+    onTap: () -> Unit,
+    onHold: () -> Unit,
+    modifier: Modifier,
+    onDoubleTap: (() -> Unit)? = null
+) {
+    val color = if (active) MaterialTheme.colorScheme.primary else Color.White
     Column(
         modifier
             .size(ButtonSize)
             .clip(CircleShape)
             .combinedClickable(
-                role = Role.Button, onClickLabel = "Automatic exposure", onClick = onTap,
-                onLongClickLabel = "ISO and shutter speed", onLongClick = onHold
+                role = Role.Button, onClickLabel = tapLabel, onClick = onTap,
+                onLongClickLabel = holdLabel, onLongClick = onHold, onDoubleClick = onDoubleTap
             ),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(painterResource(R.drawable.ic_exposure), contentDescription = "Exposure", tint = color)
+        Icon(painterResource(icon), contentDescription = name, tint = color)
         Text(
-            if (manual) "M" else "AUTO", color = color, fontSize = 9.sp, lineHeight = 10.sp,
+            state, color = color, fontSize = 9.sp, lineHeight = 10.sp,
             fontWeight = FontWeight.Bold, style = OnPicture
         )
+    }
+}
+
+/** Shows what the camera picks until one of the sliders is moved, which fixes both. */
+@Composable
+private fun WhiteBalancePanel(balance: WhiteBalanceControl, onDone: () -> Unit) {
+    var metered by remember(balance) { mutableStateOf(balance.metered()) }
+    LaunchedEffect(balance) {
+        while (true) {
+            metered = balance.metered() ?: metered
+            delay(300)
+        }
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (balance.canSetManually) {
+            val current = balance.current as? WhiteBalance.Manual ?: metered ?: WhiteBalance.Manual(5500, 0)
+            val range = ln(TemperatureRange.first.toFloat())..ln(TemperatureRange.last.toFloat())
+            SliderRow("Temp", "${current.temperature} K", ln(current.temperature.toFloat()), range) {
+                balance.change(current.copy(temperature = (exp(it) / 50).roundToInt() * 50))
+            }
+            SliderRow(
+                "Tint", "%+d".format(current.tint).takeIf { current.tint != 0 } ?: "0", current.tint.toFloat(),
+                TintRange.first.toFloat()..TintRange.last.toFloat()
+            ) {
+                balance.change(current.copy(tint = it.roundToInt()))
+            }
+        } else if (balance.presets.isNotEmpty()) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                balance.presets.forEach { light ->
+                    val preset = WhiteBalance.Preset(light)
+                    FilterChip(
+                        balance.current == preset, onClick = { balance.change(preset) }, label = { Text(light.label) }
+                    )
+                }
+            }
+        } else {
+            Text("This lens can only lock it: tap twice", color = Color.White, fontSize = 13.sp, style = OnPicture)
+        }
+        TextButton(onClick = onDone) { Text("Done", style = OnPicture) }
     }
 }
 

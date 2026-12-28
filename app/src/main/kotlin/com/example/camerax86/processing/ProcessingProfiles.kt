@@ -6,9 +6,11 @@ val WarmProfile = ProcessingProfile(
     "warm", "Warm",
     Look(LookProperty.SATURATION to 10f, LookProperty.CONTRAST to 10f, LookProperty.TEMPERATURE to 40f)
 )
+val WarmLiteProfile = WarmProfile.lite()
 val CustomProfile = ProcessingProfile("custom", "Custom")
 
-val ProcessingProfiles = listOf(NoProfile, XLookProfile, WarmProfile, CustomProfile)
+val ProcessingProfiles = 
+    listOf(NoProfile, XLookProfile, XLookLiteProfile, WarmProfile, WarmLiteProfile, CustomProfile)
 
 /**
  * Every profile in the picker, in this order. To add one, create it in its own file next to this

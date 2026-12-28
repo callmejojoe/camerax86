@@ -1,6 +1,8 @@
 package com.example.camerax86.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -17,7 +19,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import com.example.camerax86.photo.PhotoCamera
 import com.example.camerax86.processing.CustomProfile
+import com.example.camerax86.settings.PRESET_NAME_LIMIT
 import com.example.camerax86.settings.presetNameProblem
+
+private const val LITE = "-lite"
 
 private enum class PresetDialog { SAVE, REPLACE_CUSTOM, RENAME, DELETE }
 
@@ -32,17 +37,24 @@ fun PresetActions(camera: PhotoCamera, onEditLook: () -> Unit) {
         onEditLook()
     }
 
+    if (profile.id == CustomProfile.id) SwitchRow("Lite, all sliders use their faster version", camera.settings.look.lite) {
+        camera.update(camera.settings.copy(look = camera.settings.look.lite(it)))
+    }
     if (profile.id == CustomProfile.id) Row {
         TextButton(onClick = onEditLook) { Text("Edit custom look") }
         TextButton(onClick = { dialog = PresetDialog.SAVE }, enabled = !camera.settings.look.isNeutral) {
             Text("Save as preset")
         }
-    } else if (camera.presets.any { it.id == profile.id }) Row {
+    } else if (camera.presets.any { it.id == profile.id }) Row(Modifier.horizontalScroll(rememberScrollState())) {
         TextButton(onClick = {
             if (camera.customLookUnsaved) dialog = PresetDialog.REPLACE_CUSTOM else editInCustom()
         }) { Text("Edit in Custom") }
         TextButton(onClick = { dialog = PresetDialog.RENAME }) { Text("Rename") }
         TextButton(onClick = { dialog = PresetDialog.DELETE }) { Text("Delete") }
+        val liteName = profile.label.take(PRESET_NAME_LIMIT - LITE.length) + LITE
+        if (profile.look?.lite != true && presetNameProblem(liteName, camera.profiles) == null) {
+            TextButton(onClick = { camera.addLitePreset(liteName, profile) }) { Text("Add lite version") }
+        }
     }
 
     when (dialog) {

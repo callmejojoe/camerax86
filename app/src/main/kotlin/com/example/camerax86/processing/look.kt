@@ -47,20 +47,28 @@ enum class LookProperty(
     SHARPNESS_RADIUS("sharpness_radius", "Radius", LookGroup.DETAIL, 0.5f..3f, neutral = 1f, step = 0.1f)
 }
 
-/** What our processing does to a picture. Whatever isn't given stays neutral. Can't be changed. */
-class Look private constructor(private val changed: Map<LookProperty, Float>) {
-    constructor(vararg values: Pair<LookProperty, Float>) : this(clean(values.toMap()))
+/**
+ * What our processing does to a picture. Whatever isn't given stays neutral. Can't be changed.
+ *
+ * @param lite trades a little precision in every property for speed, see [LookShader]
+ */
+class Look private constructor(private val changed: Map<LookProperty, Float>, val lite: Boolean) {
+    constructor(vararg values: Pair<LookProperty, Float>) : this(clean(values.toMap()), false)
 
     operator fun get(property: LookProperty): Float = changed[property] ?: property.neutral
 
-    fun with(property: LookProperty, value: Float) = Look(clean(changed + (property to value)))
+    fun with(property: LookProperty, value: Float) = Look(clean(changed + (property to value)), lite)
+
+    fun lite(lite: Boolean = true) = Look(changed, lite)
 
     /** True if it leaves every picture as it is. */
     val isNeutral get() = changed.keys.all { it == LookProperty.SHARPNESS_RADIUS }
 
-    override fun equals(other: Any?) = other is Look && other.changed == changed
-    override fun hashCode() = changed.hashCode()
-    override fun toString() = changed.entries.joinToString(prefix = "Look(", postfix = ")") { "${it.key.key}=${it.value}" }
+    override fun equals(other: Any?) = other is Look && other.changed == changed && other.lite == lite
+    override fun hashCode() = changed.hashCode() * 31 + lite.hashCode()
+    override fun toString() = changed.entries.joinToString(
+        prefix = if (lite) "Look(lite, " else "Look(", postfix = ")"
+    ) { "${it.key.key}=${it.value}" }
 
     private companion object {
         fun clean(values: Map<LookProperty, Float>) = values

@@ -56,7 +56,7 @@ fun LookEditor(look: Look, onChange: (Look) -> Unit, onDone: () -> Unit) {
             }
             Spacer(Modifier.weight(1f))
             val narrow = PaddingValues(horizontal = 8.dp)
-            TextButton(onClick = { onChange(Look()) }, enabled = look != Look(), contentPadding = narrow) {
+            TextButton(onClick = { onChange(Look().lite(look.lite)) }, enabled = look.lite(false) != Look(), contentPadding = narrow) {
                 Text("Reset")
             }
             TextButton(onClick = onDone, contentPadding = narrow) { Text("Done") }
