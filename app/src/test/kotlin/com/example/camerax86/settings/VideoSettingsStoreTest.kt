@@ -1,5 +1,7 @@
 package com.example.camerax86.settings
 
+import com.example.camerax86.camera.NoiseReduction
+import com.example.camerax86.video.Stabilisation
 import com.example.camerax86.video.VideoCodec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,7 +23,8 @@ class VideoSettingsStoreTest {
                 (BACK to VideoCodec.HEVC) to 20_000_000,
                 (FRONT to VideoCodec.H264) to 5_000_000
             ),
-            stockProcessing = false, stabilise = true, mirror = true
+            stockProcessing = false, noiseReduction = NoiseReduction.HIGH_QUALITY,
+            stabilisation = Stabilisation.OPTICAL, mirror = true
         ).withSize(BACK, "2560x1440@30").withSize(BACK, "1280x720@30").withSize(FRONT, "1920x1080@30")
         store().save(settings)
         assertEquals(settings, store().load())
@@ -48,6 +51,24 @@ class VideoSettingsStoreTest {
         store().save(loaded)
         assertFalse("bitrate" in prefs.values)
         assertEquals(loaded, store().load())
+    }
+
+    @Test
+    fun noiseReductionStaysAsItWasInOlderVersions() {
+        assertEquals(NoiseReduction.HIGH_QUALITY, prefs.readNoiseReduction(NoiseReduction.HIGH_QUALITY))
+        assertEquals(NoiseReduction.FAST, store().load().noiseReduction)
+        prefs.values["stock"] = false
+        assertEquals(NoiseReduction.OFF, store().load().noiseReduction)
+        store().save(store().load().copy(stockProcessing = true))
+        assertEquals("no longer follows stock processing", NoiseReduction.OFF, store().load().noiseReduction)
+    }
+
+    @Test
+    fun theOldStabilisationSwitchIsTakenOver() {
+        prefs.values["stabilise"] = true
+        assertEquals(Stabilisation.ELECTRONIC, store().load().stabilisation)
+        store().save(store().load().copy(stabilisation = Stabilisation.OFF))
+        assertEquals(Stabilisation.OFF, store().load().stabilisation)
     }
 
     @Test

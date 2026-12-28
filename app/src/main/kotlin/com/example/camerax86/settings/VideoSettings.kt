@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.camera.core.CameraSelector
 import androidx.core.content.edit
+import com.example.camerax86.camera.NoiseReduction
+import com.example.camerax86.video.Stabilisation
 import com.example.camerax86.video.VideoCodec
 
 /**
@@ -17,8 +19,9 @@ data class VideoSettings(
     /** The last one picked for each lens facing and codec. No entry means the default for the size. */
     val bitrates: Map<Pair<Int, VideoCodec>, Int> = emptyMap(),
     val stockProcessing: Boolean = true,
-    /** Off by default: it crops the picture and not every size supports it. */
-    val stabilise: Boolean = false,
+    /** What the phone does by itself. High quality may be too slow for the frame rate. */
+    val noiseReduction: NoiseReduction = NoiseReduction.FAST,
+    val stabilisation: Stabilisation = Stabilisation.OFF,
     /** Saves videos from the front lens the way the viewfinder shows them. */
     val mirror: Boolean = false
 ) {
@@ -46,7 +49,10 @@ class VideoSettingsStore(private val prefs: SharedPreferences) {
                 prefs.getInt(key, old).takeIf { it > 0 }?.let { (facing to itsCodec) to it }
             }.filterNotNull().toMap(),
             stockProcessing = prefs.getBoolean("stock", true),
-            stabilise = prefs.getBoolean("stabilise", false),
+            noiseReduction = prefs.readNoiseReduction(VideoSettings().noiseReduction),
+            stabilisation = Stabilisation.entries.find { it.name == prefs.getString("stabilisation", null) }
+                // Older versions had a switch, which preferred the electronic kind.
+                ?: if (prefs.getBoolean("stabilise", false)) Stabilisation.ELECTRONIC else Stabilisation.OFF,
             mirror = prefs.getBoolean("mirror", false)
         )
     }
@@ -57,7 +63,9 @@ class VideoSettingsStore(private val prefs: SharedPreferences) {
         eachBitrate { facing, codec, key -> putInt(key, s.bitrates[facing to codec] ?: 0) }
         remove("bitrate")
         putBoolean("stock", s.stockProcessing)
-        putBoolean("stabilise", s.stabilise)
+        putString("noise_reduction", s.noiseReduction.name)
+        putString("stabilisation", s.stabilisation.name)
+        remove("stabilise")
         putBoolean("mirror", s.mirror)
     }
 

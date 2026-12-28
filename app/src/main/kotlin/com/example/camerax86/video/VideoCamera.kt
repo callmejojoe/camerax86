@@ -142,7 +142,11 @@ class VideoCamera(
     private val wantedLook get() = if (stockProcessing) Look() else selectedLook()
     /** The viewfinder always mirrors the front lens. This is about the saved video. */
     val canMirror get() = lens?.facing == CameraSelector.LENS_FACING_FRONT
-    val canStabilise get() = caps?.canStabilise == true
+    /** Null if the lens doesn't say what it can do. */
+    val noiseReduction get() = settings.noiseReduction.closestIn(lens?.noiseReductions.orEmpty())
+    /** Empty if this lens can't do any. */
+    val stabilisations get() = caps?.stabilisations.orEmpty()
+    val stabilisation get() = settings.stabilisation.takeIf { it in stabilisations } ?: Stabilisation.OFF
     val hasTorch get() = caps?.hasTorch == true
     val failedCount get() = planner.failedCount
     val megabytesPerMinute get() = megabytesPerMinute(bitrate + if (hasMic) AUDIO_BITRATE else 0)
@@ -467,11 +471,22 @@ class VideoCamera(
     fun update(new: VideoSettings) {
         if (new == settings) return
         if (busy) return show("Stop recording first")
+        val checkModes = new.noiseReduction != settings.noiseReduction || new.stabilisation != settings.stabilisation
         settings = new
         store.save(new)
         scope.launch {
             sync()
             session.applyControls()
+            if (checkModes) logModes()
+        }
+    }
+
+    /** Whether the camera really does what was picked. */
+    private suspend fun logModes() {
+        delay(1000) // frames with the old modes are still on their way
+        session.lastResult?.let {
+            log(LogLevel.INFO, "Processing", "Asked for noise reduction=$noiseReduction, " +
+                "stabilisation=$stabilisation. The camera reports ${describeVideoModes(it)}")
         }
     }
 
@@ -511,8 +526,8 @@ class VideoCamera(
     // Zoom, exposure and focus
 
     private fun currentControls(): RequestControls = RequestControls(
-        zoom, manualExposure, focus.point, focus.exposureLocked, torch, settings.stabilise, stockProcessing,
-        whiteBalance
+        zoom, manualExposure, focus.point, focus.exposureLocked, torch, stabilisation, stockProcessing,
+        noiseReduction, whiteBalance
     )
 
     override fun changeZoom(ratio: Float) {
@@ -868,8 +883,8 @@ class VideoCamera(
 
     private fun describeSettings() = listOf(
         "video=${option?.key}", "codec=${codec.label}", "bitrate=${mbpsLabel(bitrate)}", "mic=$hasMic",
-        "stock=$stockProcessing", "profile=${profile.id}",
-        "reduced=${reducedEffects.joinToString("+") { it.key }.ifEmpty { "none" }}", "stabilise=${settings.stabilise && canStabilise}", "torch=$torch",
+        "stock=$stockProcessing", "nr=$noiseReduction", "profile=${profile.id}",
+        "reduced=${reducedEffects.joinToString("+") { it.key }.ifEmpty { "none" }}", "stabilisation=$stabilisation", "torch=$torch",
         "mirror=${settings.mirror && canMirror}",
         "zoom=%.2f".format(zoom), "exposure=${manualExposure ?: "auto"}", "wb=${whiteBalance.current}", "lock=${activeLock ?: "none"}"
     ).joinToString(" ")

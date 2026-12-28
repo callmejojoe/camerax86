@@ -12,7 +12,8 @@ It's an early version (0.1.0), and the interface is still temporary.
 - **Photo**: JPEG, PNG or DNG at the lens's largest size, flash, timer, grid, mirrored selfies
 - **Video**: 2K, 1080p and 720p at 30 fps, in H.264, HEVC, AV1 or MPEG-4, with adjustable bitrate, mirrored selfies and
   switching lenses while recording
-- **Both**: tap to focus, hold to lock, zoom, manual ISO and shutter speed, white balance, accent colours, in-app logs
+- **Both**: tap to focus, hold to lock, zoom, manual ISO and shutter speed, white balance, noise reduction, accent colours,
+  in-app logs
 
 ## Build
 
@@ -55,6 +56,7 @@ From the only phone it's tested on, an itel P661N (Android 13, MediaTek MT6833):
 - Both cameras list at most 30 fps and no high speed mode, so slow motion is disabled.
 - No RAW, so DNG isn't offered.
 - The front camera has fixed focus and no flash.
+- Neither camera has optical or electronic stabilisation, so it isn't offered.
 
 If something doesn't work on your phone, open Settings > View logs, tap Copy and paste the result into
 an issue.

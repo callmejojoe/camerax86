@@ -7,6 +7,7 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.edit
+import com.example.camerax86.camera.NoiseReduction
 import com.example.camerax86.processing.NoProfile
 import com.example.camerax86.processing.Look
 import com.example.camerax86.processing.LookProperty
@@ -51,6 +52,8 @@ data class CameraSettings(
     val sizes: Map<Int, Size> = emptyMap(),
     val format: PhotoFormat = PhotoFormat.JPEG,
     val stockProcessing: Boolean = true,
+    /** What the phone does by itself. */
+    val noiseReduction: NoiseReduction = NoiseReduction.HIGH_QUALITY,
     val profileId: String = NoProfile.id,
     val flash: FlashMode = FlashMode.OFF,
     val timer: ShutterTimer = ShutterTimer.OFF,
@@ -68,9 +71,15 @@ data class CameraSettings(
         facing = other.facing,
         sizes = other.sizes,
         format = other.format,
-        stockProcessing = other.stockProcessing
+        stockProcessing = other.stockProcessing,
+        noiseReduction = other.noiseReduction
     )
 }
+
+/** Older versions had no setting for it, but turned it off together with the stock processing. */
+fun SharedPreferences.readNoiseReduction(default: NoiseReduction): NoiseReduction =
+    NoiseReduction.entries.find { it.name == getString("noise_reduction", null) }
+        ?: if (getBoolean("stock", true)) default else NoiseReduction.OFF
 
 fun SharedPreferences.readLook(): Look {
     // Older versions had three sliders, with other scales.
@@ -108,6 +117,7 @@ class SettingsStore(context: Context) {
             }.toMap(),
             format = enumPref("format", default.format),
             stockProcessing = prefs.getBoolean("stock", default.stockProcessing),
+            noiseReduction = prefs.readNoiseReduction(default.noiseReduction),
             profileId = prefs.getString("profile", null) ?: default.profileId,
             flash = enumPref("flash", default.flash),
             timer = enumPref("timer", default.timer),
@@ -124,6 +134,7 @@ class SettingsStore(context: Context) {
         facings.forEach { putString("size_$it", s.sizes[it]?.toString()) }
         putString("format", s.format.name)
         putBoolean("stock", s.stockProcessing)
+        putString("noise_reduction", s.noiseReduction.name)
         putString("profile", s.profileId)
         putString("flash", s.flash.name)
         putString("timer", s.timer.name)

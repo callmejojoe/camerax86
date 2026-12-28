@@ -13,6 +13,7 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.ImageCapture
 import com.example.camerax86.camera.Light
+import com.example.camerax86.camera.NoiseReduction
 import com.example.camerax86.camera.WhiteBalanceModel
 import com.example.camerax86.camera.modelFrom
 import com.example.camerax86.camera.referenceFor
@@ -43,14 +44,14 @@ data class LensCaps(
     val whiteBalanceModel: WhiteBalanceModel?,
     /** The camera's own settings for kinds of light. */
     val lights: List<Light>,
-    val canTurnOffNoiseReduction: Boolean,
+    val noiseReductions: List<NoiseReduction>,
     val canTurnOffEdge: Boolean,
     /** RAW is advertised. Whether it really works is decided by a test capture. */
     val claimsRaw: Boolean,
     /** Everything above in readable form, for the log. */
     val report: String
 ) {
-    val canTurnOffProcessing get() = canTurnOffNoiseReduction || canTurnOffEdge
+    val canTurnOffProcessing get() = NoiseReduction.OFF in noiseReductions || canTurnOffEdge
     val hasFlash get() = flashModes.size > 1
     val hasExposureCompensation get() = evRange.lower < evRange.upper
 
@@ -123,6 +124,8 @@ fun readLensCaps(info: CameraInfo): LensCaps {
         )
     )
 
+    val noiseReductions = NoiseReduction.entries.filter { it.mode in noise }
+
     return LensCaps(
         cameraId = camera2.cameraId,
         facing = info.lensFacing,
@@ -139,14 +142,16 @@ fun readLensCaps(info: CameraInfo): LensCaps {
         canLockWhiteBalance = awbLock,
         whiteBalanceModel = if (manualColours) measured ?: WhiteBalanceModel.Typical else null,
         lights = Light.entries.filter { it.mode in awb },
-        canTurnOffNoiseReduction = CameraMetadata.NOISE_REDUCTION_MODE_OFF in noise,
+        noiseReductions = noiseReductions,
         canTurnOffEdge = CameraMetadata.EDGE_MODE_OFF in edge,
         claimsRaw = claimsRaw,
         report = """
             facing=${if (info.lensFacing == 0) "front" else "back"}
             hardware level=${get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)}
             capabilities=$capabilities
-            noise reduction=${noise.map(::noiseReductionName)}
+            noise reduction=${noise.map(::noiseReductionName)}, ${
+                if (noiseReductions.size > 1) "offered=$noiseReductions" else "not offered because there's no choice"
+            }
             edge=${edge.map(::edgeName)}
             AF modes=$af, AF regions=$afRegions
             AE modes=$ae, AE regions=$aeRegions, AE lock=$aeLock

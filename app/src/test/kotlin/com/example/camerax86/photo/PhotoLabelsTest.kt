@@ -1,6 +1,7 @@
 package com.example.camerax86.photo
 
 import android.media.ExifInterface
+import com.example.camerax86.camera.NoiseReduction
 import com.example.camerax86.camera.megapixelLabel
 import com.example.camerax86.camera.ratioLabel
 import com.example.camerax86.settings.CameraSettings
@@ -47,5 +48,8 @@ class PhotoLabelsTest {
         assertEquals(false, base.copy(flash = FlashMode.ON, mirrorSelfie = true).needsRebind(base))
         assertEquals(true, base.copy(format = PhotoFormat.PNG).needsRebind(base))
         assertEquals(true, base.copy(stockProcessing = false).needsRebind(base))
+        val quiet = base.copy(noiseReduction = NoiseReduction.OFF, grid = true)
+        assertEquals(true, quiet.needsRebind(base))
+        assertEquals("going back after a failure", base.copy(grid = true), quiet.withCameraSetupOf(base))
     }
 }

@@ -10,6 +10,7 @@ import android.util.Size
 import android.view.Surface
 import androidx.camera.core.CameraSelector
 import com.example.camerax86.camera.ManualExposure
+import com.example.camerax86.camera.NoiseReduction
 import com.example.camerax86.camera.RequestOptions
 import com.example.camerax86.camera.WhiteBalanceControl
 import com.example.camerax86.capabilities.VideoCaps
@@ -24,8 +25,10 @@ class RequestControls(
     val focusPoint: Pair<Float, Float>?,
     val exposureLocked: Boolean,
     val torch: Boolean,
-    val stabilise: Boolean,
+    val stabilisation: Stabilisation,
     val stockProcessing: Boolean,
+    /** Null to leave it to the camera. */
+    val noiseReduction: NoiseReduction?,
     val whiteBalance: WhiteBalanceControl
 )
 
@@ -83,24 +86,19 @@ fun buildVideoRequest(
         CaptureRequest.FLASH_MODE,
         if (controls.torch) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF
     )
-    // Not both at once: Android warns that they can work against each other.
-    val electronic = controls.stabilise && caps.hasVideoStabilisation
-    val optical = controls.stabilise && !electronic
     if (caps.hasVideoStabilisation) request.set(
         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-        if (electronic) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+        if (controls.stabilisation == Stabilisation.ELECTRONIC) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
         else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
     )
     if (caps.hasOpticalStabilisation) request.set(
         CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-        if (optical) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+        if (controls.stabilisation == Stabilisation.OPTICAL) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
         else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
     )
-    if (!controls.stockProcessing) {
-        if (lens.canTurnOffNoiseReduction) {
-            request.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_OFF)
-        }
-        if (lens.canTurnOffEdge) request.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_OFF)
+    controls.noiseReduction?.let { request.set(CaptureRequest.NOISE_REDUCTION_MODE, it.mode) }
+    if (!controls.stockProcessing && lens.canTurnOffEdge) {
+        request.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_OFF)
     }
     return request
 }

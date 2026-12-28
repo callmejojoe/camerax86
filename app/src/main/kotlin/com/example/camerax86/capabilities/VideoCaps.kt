@@ -15,6 +15,7 @@ import android.util.Range
 import android.util.Size
 import com.example.camerax86.video.FpsRoute
 import com.example.camerax86.video.VideoCodec
+import com.example.camerax86.video.stabilisationsFor
 import com.example.camerax86.video.VideoOption
 import com.example.camerax86.video.bestFpsRange
 import com.example.camerax86.video.bitrateSteps
@@ -44,7 +45,7 @@ class VideoCaps(
     val reports: List<Pair<String, String>>
 ) {
     val codecs get() = options.filterValues { it.isNotEmpty() }.keys.toList()
-    val canStabilise get() = hasVideoStabilisation || hasOpticalStabilisation
+    val stabilisations get() = stabilisationsFor(hasOpticalStabilisation, hasVideoStabilisation)
 }
 
 // These also work while the lens is still being read.
@@ -128,6 +129,9 @@ fun readVideoCaps(context: Context, lens: LensCaps): VideoCaps {
     val stabilisation = modes(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
     val optical = modes(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
     val torch = info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+    val hasElectronic = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON in stabilisation
+    val hasOptical = CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in optical
+    val offered = stabilisationsFor(hasOptical, hasElectronic)
 
     return VideoCaps(
         lens = lens,
@@ -142,14 +146,17 @@ fun readVideoCaps(context: Context, lens: LensCaps): VideoCaps {
         hasTorch = torch,
         hasContinuousFocus = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO in
             modes(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES),
-        hasVideoStabilisation = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON in stabilisation,
-        hasOpticalStabilisation = CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in optical,
+        hasVideoStabilisation = hasElectronic,
+        hasOpticalStabilisation = hasOptical,
         vendorFpsKey = vendorFpsKey,
         reports = listOf(
             "Video" to """
                 sizes=${sizes.joinToString { "$it≤${"%.0f".format(cameraFps(it.width, it.height).coerceAtMost(999.0))}" }}
                 FPS ranges=$fpsRanges
-                stabilisation modes=$stabilisation, optical=$optical, torch=$torch
+                stabilisation modes=$stabilisation, optical=$optical, ${
+                    if (offered.isEmpty()) "not offered because the lens has neither kind" else "offered=$offered"
+                }
+                torch=$torch
                 zoom=$zoomRatios, crop zoom=$cropZoom
             """.trimIndent(),
             "High FPS" to """

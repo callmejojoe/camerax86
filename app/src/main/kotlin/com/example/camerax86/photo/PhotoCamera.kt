@@ -157,6 +157,8 @@ class PhotoCamera(private val context: Context) : CameraControls {
     val format get() = settings.format.takeIf { it in formats } ?: PhotoFormat.JPEG
     val flash get() = settings.flash.takeIf { it in lens?.flashModes.orEmpty() } ?: FlashMode.OFF
     val stockProcessing get() = settings.stockProcessing || lens?.canTurnOffProcessing != true
+    /** Null if the lens doesn't say what it can do. */
+    val noiseReduction get() = settings.noiseReduction.closestIn(lens?.noiseReductions.orEmpty())
     val profile
         get() = if (stockProcessing) NoProfile else selectedProfile
     /** The one picked for photo and video, each of which only uses it without stock processing. */
@@ -276,6 +278,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
             val preview = Preview.Builder()
                 .setResolutionSelector(previewResolution(lens, context.resources.displayMetrics))
                 .also { if (!stockProcessing) turnOffProcessing(it, lens) }
+                .also { setNoiseReduction(it, noiseReduction) }
                 .also { Camera2Interop.Extender(it).setSessionCaptureCallback(previewWatcher(id)) }
                 .build()
             val capture = ImageCapture.Builder()
@@ -288,6 +291,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
                     if (format == PhotoFormat.PNG) setJpegQuality(100)
                 }
                 .also { if (!stockProcessing) turnOffProcessing(it, lens) }
+                .also { setNoiseReduction(it, noiseReduction) }
                 .also { Camera2Interop.Extender(it).setSessionCaptureCallback(stillWatcher) }
                 .build()
 
@@ -727,7 +731,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
 
     private fun describeSettings() = listOf(
         "size=$photoSize", "format=$format", "flash=$flash", "timer=${settings.timer.seconds}s",
-        "stock=$stockProcessing", "profile=${profile.id}", "zoom=%.2f".format(zoom),
+        "stock=$stockProcessing", "nr=$noiseReduction", "profile=${profile.id}", "zoom=%.2f".format(zoom),
         "exposure=${manualExposure ?: "auto"}",
         "mirror=${settings.mirrorSelfie && canMirror}", "wb=${whiteBalance.current}", "lock=${activeLock ?: "none"}"
     ).joinToString(" ")

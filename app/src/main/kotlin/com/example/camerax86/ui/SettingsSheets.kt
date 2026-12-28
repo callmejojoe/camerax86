@@ -14,6 +14,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.example.camerax86.camera.NoiseReduction
+import com.example.camerax86.capabilities.LensCaps
 import com.example.camerax86.photo.PhotoCamera
 import com.example.camerax86.video.VideoCamera
 import kotlinx.coroutines.flow.update
@@ -30,6 +32,9 @@ fun SettingsSheet(
                 camera.update(settings.copy(format = it))
             }
             
+            NoiseReductionRow(camera.lens, camera.noiseReduction) {
+                camera.update(settings.copy(noiseReduction = it))
+            }
             if (camera.lens?.canTurnOffProcessing == true) {
                 ProcessingRows(camera, camera.stockProcessing, onEditLook) {
                     camera.update(settings.copy(stockProcessing = it))
@@ -64,11 +69,17 @@ fun VideoSettingsSheet(
                 ),
                 style = MaterialTheme.typography.bodySmall
             )
-            if (video.canStabilise) {
-                SwitchRow("Stabilisation", settings.stabilise) { video.update(settings.copy(stabilise = it)) }
+            // A short name, because three chips leave little room for it.
+            if (video.stabilisations.isNotEmpty()) {
+                ChipRow("Steady video", video.stabilisations, video.stabilisation, { it.label }) {
+                    video.update(settings.copy(stabilisation = it))
+                }
             }
             if (video.canMirror) {
                 SwitchRow("Mirror saved video", settings.mirror) { video.update(settings.copy(mirror = it)) }
+            }
+            NoiseReductionRow(video.lens, video.noiseReduction) {
+                video.update(settings.copy(noiseReduction = it))
             }
             if (video.lens?.canTurnOffProcessing == true) {
                 ProcessingRows(camera, video.stockProcessing, onEditLook) {
@@ -94,6 +105,13 @@ fun VideoSettingsSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun scrimFor(stock: Boolean) = if (stock) BottomSheetDefaults.ScrimColor else Color.Transparent
+
+/** The camera's own, with or without stock processing. Hidden if the lens leaves no choice. */
+@Composable
+private fun NoiseReductionRow(lens: LensCaps?, selected: NoiseReduction?, onSelect: (NoiseReduction) -> Unit) {
+    val offered = lens?.noiseReductions.orEmpty()
+    if (offered.size > 1) ChipRow("Noise reduction", offered, selected, { it?.label.orEmpty() }) { it?.let(onSelect) }
+}
 
 /** Each mode has its own [stock] switch, but the profile and the presets are the same. */
 @Composable
