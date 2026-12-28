@@ -27,6 +27,8 @@ class PreviewEffect private constructor(
     constructor(onError: (Throwable) -> Unit) : this(LookProcessor(onError), onError)
 
     var look by processor::look
+    /** The long side of the photo in pixels. Sharpening is measured in those. */
+    var photoLength by processor::photoLength
 
     /** Call when it won't be bound any more. It cleans up once the camera has let go of it. */
     fun release() = processor.release()
@@ -38,6 +40,7 @@ private class LookProcessor(private val onError: (Throwable) -> Unit) : SurfaceP
     val executor = Executor { handler.post(it) }
 
     @Volatile var look = Look()
+    @Volatile var photoLength = 4000
 
     // Everything below belongs to the OpenGL thread.
 
@@ -121,7 +124,13 @@ private class LookProcessor(private val onError: (Throwable) -> Unit) : SurfaceP
             texture.getTransformMatrix(cameraMatrix)
             output.target.updateTransformMatrix(matrix, cameraMatrix) // turns, crops and mirrors
             egl?.makeCurrent(output.window)
-            shader?.draw(name, matrix, look, output.target.size.width, output.target.size.height)
+            val look = look // it can change while this draws
+            val width = output.target.size.width
+            val height = output.target.size.height
+            shader?.apply {
+                if (needsSurroundings(look)) readSurroundings(name, matrix, width, height)
+                draw(name, matrix, look, width, height, scale = maxOf(width, height).toFloat() / photoLength)
+            }
             egl?.show(output.window)
         } catch (e: Exception) {
             fail(e)

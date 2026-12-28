@@ -2,29 +2,18 @@ package com.example.camerax86.processing
 
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
-import java.io.IOException
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import kotlin.math.roundToInt
 
+/** Where a pixel lies in the drawn area, 0 to 1, and in the texture. */
 private const val VERTEX_SHADER = """
 attribute vec2 position;
 uniform mat4 transform;
+varying vec2 place;
 varying vec2 texel;
 void main() {
     gl_Position = vec4(position, 0.0, 1.0);
-    texel = (transform * vec4((position + 1.0) / 2.0, 0.0, 1.0)).xy;
-}"""
-
-/** The look itself, on its own so that everything that draws a picture can share it. */
-private const val LOOK = """
-uniform float saturation;
-uniform float contrast;
-uniform float warmth;
-vec3 applyLook(vec3 color) {
-    float grey = dot(color, vec3(0.213, 0.715, 0.072));
-    color = mix(vec3(grey), color, saturation);
-    color *= contrast * vec3(1.0 + warmth, 1.0, 1.0 - warmth);
-    return clamp(color + (1.0 - contrast) * 128.0 / 255.0, 0.0, 1.0);
+    place = (position + 1.0) / 2.0;
+    texel = (transform * vec4(place, 0.0, 1.0)).xy;
 }"""
 
 private const val CAMERA_PICTURE = """
@@ -36,68 +25,231 @@ private const val PLAIN_PICTURE = """
 precision highp float;
 uniform sampler2D picture;"""
 
-private const val FRAGMENT_SHADER = """
+private const val COMMON = """
+varying vec2 place;
 varying vec2 texel;
-$LOOK
-void main() { gl_FragColor = vec4(applyLook(texture2D(picture, texel).rgb), 1.0); }"""
+float luma(vec3 color) { return dot(color, vec3(0.213, 0.715, 0.072)); }"""
+
+/** Tone and colour, pixel by pixel. Every step keeps the order of tones, so nothing turns negative. */
+private const val LOOK = """
+uniform vec3 gain;      // exposure and white balance
+uniform vec4 tone;      // shadows, highlights, whites, blacks
+uniform vec3 curve;     // contrast, S-curve, black lift
+uniform vec2 vividness; // saturation, vibrance
+uniform vec3 orange;    // hue, saturation, luminance
+uniform vec3 green;
+uniform vec3 blue;
+
+float saturationOf(vec3 color) {
+    float top = max(color.r, max(color.g, color.b));
+    float bottom = min(color.r, min(color.g, color.b));
+    return (top - bottom) / max(top, 0.0001);
+}
+
+// In degrees. Red is 0, green 120, blue 240.
+float hueOf(vec3 color) {
+    float top = max(color.r, max(color.g, color.b));
+    float range = max(top - min(color.r, min(color.g, color.b)), 0.0001);
+    if (top == color.r) return mod((color.g - color.b) / range, 6.0) * 60.0;
+    if (top == color.g) return (color.b - color.r) / range * 60.0 + 120.0;
+    return (color.r - color.g) / range * 60.0 + 240.0;
+}
+
+// 1 up to full degrees away from the centre, then down to 0.
+float near(float hue, float centre, float full, float none) {
+    return 1.0 - smoothstep(full, none, abs(mod(hue - centre + 540.0, 360.0) - 180.0));
+}
+
+vec3 applyHsl(vec3 color) {
+    float hue = hueOf(color);
+    vec3 change = orange * near(hue, 28.0, 10.0, 28.0)
+        + green * near(hue, 110.0, 30.0, 60.0)
+        + blue * near(hue, 220.0, 25.0, 55.0);
+    change *= smoothstep(0.0, 0.4, saturationOf(color)); // greys have no hue to speak of
+    vec3 axis = vec3(0.57735027);
+    float turn = cos(change.x);
+    color = color * turn + cross(axis, color) * sin(change.x) + axis * dot(axis, color) * (1.0 - turn);
+    return mix(vec3(luma(color)), color, 1.0 + change.y) * (1.0 + change.z);
+}
+
+vec3 applyLook(vec3 color) {
+    color = clamp(color * gain, 0.0, 1.0);
+
+    // Shadows and highlights follow the brightness, which keeps the colours.
+    float light = luma(color);
+    float dark = 1.0 - light;
+    float bent = light + tone.x * light * dark * dark * dark;
+    dark = 1.0 - bent;
+    bent = 1.0 - (dark + tone.y * dark * bent * bent * bent);
+    color = min(color * bent / max(light, 0.0001), 1.0);
+
+    // Whites move the bright end, blacks the dark end.
+    color += tone.z * color * color * color;
+    vec3 below = 1.0 - color;
+    color = 1.0 - (below + tone.w * below * below * below);
+
+    color = clamp((color - 0.5) * curve.x + 0.5, 0.0, 1.0);
+    color = mix(color, color * color * (3.0 - 2.0 * color), curve.y);
+    color = mix(color, vec3(1.0), curve.z);
+
+    float amount = vividness.x * (1.0 + vividness.y * (1.0 - saturationOf(color)));
+    color = clamp(mix(vec3(luma(color)), color, amount), 0.0, 1.0);
+    if (orange != vec3(0.0) || green != vec3(0.0) || blue != vec3(0.0)) color = clamp(applyHsl(color), 0.0, 1.0);
+    return color;
+}"""
+
+private const val FRAGMENT_SHADER = """
+uniform sampler2D surroundings;
+uniform vec4 area;   // where this piece lies in the whole picture: offset and size
+uniform vec2 across; // the sharpening radius, in the texture
+uniform vec2 down;
+uniform vec2 detail; // clarity, sharpness
+
+float lightAt(vec2 offset) { return luma(texture2D(picture, texel + offset).rgb); }
+
+void main() {
+    vec3 color = texture2D(picture, texel).rgb;
+    float light = luma(color);
+    float extra = 0.0;
+    if (detail.y != 0.0) {
+        float sides = lightAt(across) + lightAt(-across) + lightAt(down) + lightAt(-down);
+        float corners = lightAt(across + down) + lightAt(across - down)
+            + lightAt(down - across) + lightAt(-across - down);
+        extra += detail.y * (light - (light * 4.0 + sides * 2.0 + corners) / 16.0);
+    }
+    if (detail.x != 0.0) {
+        float difference = light - texture2D(surroundings, area.xy + area.zw * place).r;
+        // Gentle at strong edges, which would get halos, and at both ends, which would clip.
+        extra += detail.x * difference / (1.0 + 4.0 * abs(difference)) * 4.0 * light * (1.0 - light);
+    }
+    gl_FragColor = vec4(applyLook(max(color + extra, 0.0)), 1.0);
+}"""
+
+/** Shrinks the picture to its brightness. Averages, because skipping pixels would flicker. */
+private const val SHRINK_SHADER = """
+uniform vec2 across; // one drawn pixel, in the texture
+uniform vec2 down;
+void main() {
+    float sum = 0.0;
+    for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) {
+        vec2 offset = (vec2(float(x), float(y)) - 1.5) / 4.0;
+        sum += luma(texture2D(picture, texel + across * offset.x + down * offset.y).rgb);
+    }
+    gl_FragColor = vec4(vec3(sum / 16.0), 1.0);
+}"""
+
+private const val BLUR_SHADER = """
+uniform vec2 across; // to the next pixel in the direction of the blur
+void main() {
+    float sum = 0.0;
+    float weights = 0.0;
+    for (int i = -12; i <= 12; i++) {
+        float weight = exp(-float(i * i) / 40.0);
+        sum += weight * texture2D(picture, texel + across * float(i)).r;
+        weights += weight;
+    }
+    gl_FragColor = vec4(vec3(sum / weights), 1.0);
+}"""
+
+/**
+ * The size at which clarity looks at the surroundings. The same for the viewfinder and the photo,
+ * so both get the same result, whatever their own sizes are.
+ */
+private const val SURROUNDINGS_LONG_SIDE = 256
+
+/** The most a [LookProperty.SHARPNESS_RADIUS] can reach, in pixels, with one more to blend with. */
+const val SHARPNESS_REACH = 4
 
 /**
  * Draws a texture with a [Look], for the viewfinder and for photos. Needs a current OpenGL context,
- * and stays with it.
+ * and stays with it. If [needsSurroundings], call [readSurroundings] before [draw].
  *
  * @param target GL_TEXTURE_EXTERNAL_OES for frames straight from the camera, or GL_TEXTURE_2D
  */
 class LookShader(private val target: Int) {
-    private val program = GLES20.glCreateProgram()
-    /** Kept here because OpenGL only holds its address. */
-    private val corners = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-        put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).position(0)
+    private val picture = if (target == GLES11Ext.GL_TEXTURE_EXTERNAL_OES) CAMERA_PICTURE else PLAIN_PICTURE
+    private val main = GlProgram(VERTEX_SHADER, picture + COMMON + LOOK + FRAGMENT_SHADER)
+    private val shrink by lazy { GlProgram(VERTEX_SHADER, picture + COMMON + SHRINK_SHADER) }
+    private val blur by lazy { GlProgram(VERTEX_SHADER, PLAIN_PICTURE + COMMON + BLUR_SHADER) }
+
+    private var surroundings: Canvases? = null
+    private var shownLook: Look? = null
+
+    /** Two, because OpenGL can't draw into the texture it is reading. */
+    private class Canvases(val width: Int, val height: Int) {
+        val result = GlCanvas(width, height)
+        val spare = GlCanvas(width, height)
     }
-    private val transform: Int
-    private val saturation: Int
-    private val contrast: Int
-    private val warmth: Int
 
     init {
-        attach(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
-        val picture = if (target == GLES11Ext.GL_TEXTURE_EXTERNAL_OES) CAMERA_PICTURE else PLAIN_PICTURE
-        attach(GLES20.GL_FRAGMENT_SHADER, picture + FRAGMENT_SHADER)
-        GLES20.glLinkProgram(program)
-        val ok = IntArray(1)
-        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, ok, 0)
-        if (ok[0] == 0) throw IOException("Shaders don't link: ${GLES20.glGetProgramInfoLog(program)}")
-        GLES20.glUseProgram(program)
         GLES20.glDisable(GLES20.GL_DITHER) // on by default, and could change neutral pixels
-        transform = GLES20.glGetUniformLocation(program, "transform")
-        saturation = GLES20.glGetUniformLocation(program, "saturation")
-        contrast = GLES20.glGetUniformLocation(program, "contrast")
-        warmth = GLES20.glGetUniformLocation(program, "warmth")
-        val position = GLES20.glGetAttribLocation(program, "position")
-        GLES20.glEnableVertexAttribArray(position)
-        GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 0, corners)
-        checkGl("shader setup")
     }
 
-    private fun attach(type: Int, source: String) {
-        val shader = GLES20.glCreateShader(type)
-        GLES20.glShaderSource(shader, source.trim())
-        GLES20.glCompileShader(shader)
-        val ok = IntArray(1)
-        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, ok, 0)
-        if (ok[0] == 0) throw IOException("Shader refused: ${GLES20.glGetShaderInfoLog(shader)}")
-        GLES20.glAttachShader(program, shader)
-        GLES20.glDeleteShader(shader) // goes away together with the program
-    }
+    fun needsSurroundings(look: Look) = look[LookProperty.CLARITY] != 0f
 
-    /** @param matrix from the corners of the output to those of the texture */
-    fun draw(texture: Int, matrix: FloatArray, look: Look, width: Int, height: Int) {
-        GLES20.glViewport(0, 0, width, height)
+    /**
+     * @param texture the whole picture, not just a piece
+     * @param matrix from the corners of the output to those of the texture
+     * @param width of the output, only for its shape
+     */
+    fun readSurroundings(texture: Int, matrix: FloatArray, width: Int, height: Int) {
+        val scale = SURROUNDINGS_LONG_SIDE / maxOf(width, height).toFloat()
+        val w = (width * scale).roundToInt().coerceAtLeast(1)
+        val h = (height * scale).roundToInt().coerceAtLeast(1)
+        val canvases = surroundings?.takeIf { it.width == w && it.height == h } ?: run {
+            surroundings?.apply { result.release(); spare.release() }
+            Canvases(w, h).also { surroundings = it }
+        }
+        shrink.use()
+        shrink.set("transform", *matrix)
+        shrink.set("across", matrix[0] / w, matrix[1] / w)
+        shrink.set("down", matrix[4] / h, matrix[5] / h)
         GLES20.glBindTexture(target, texture)
-        GLES20.glUniformMatrix4fv(transform, 1, false, matrix, 0)
-        GLES20.glUniform1f(saturation, look.saturation)
-        GLES20.glUniform1f(contrast, look.contrast)
-        GLES20.glUniform1f(warmth, look.warmth)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        shrink.drawInto(canvases.result.framebuffer, w, h)
+
+        blur.use()
+        blur.set("transform", *UNCHANGED)
+        blur.set("across", 1f / w, 0f)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, canvases.result.texture)
+        blur.drawInto(canvases.spare.framebuffer, w, h)
+        blur.set("across", 0f, 1f / h)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, canvases.spare.texture)
+        blur.drawInto(canvases.result.framebuffer, w, h)
+        checkGl("surroundings")
+    }
+
+    /**
+     * @param matrix from the corners of the output to those of the texture
+     * @param scale how large a pixel of the photo is in the output, below 1 for the viewfinder
+     * @param area where the output lies in the whole picture: x, y, width and height, from 0 to 1
+     * @param framebuffer where to draw, 0 for the current window
+     */
+    fun draw(
+        texture: Int, matrix: FloatArray, look: Look, width: Int, height: Int, scale: Float,
+        area: FloatArray = WHOLE, framebuffer: Int = 0
+    ) {
+        main.use()
+        if (look != shownLook) {
+            look.uniforms().forEach { (name, values) -> main.set(name, *values) }
+            main.setTextureUnit("surroundings", 1)
+            shownLook = look
+        }
+        val radius = look[LookProperty.SHARPNESS_RADIUS] * scale
+        main.set("transform", *matrix)
+        main.set("area", *area)
+        main.set("across", matrix[0] / width * radius, matrix[1] / width * radius)
+        main.set("down", matrix[4] / height * radius, matrix[5] / height * radius)
+        if (needsSurroundings(look)) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, surroundings?.result?.texture ?: 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        }
+        GLES20.glBindTexture(target, texture)
+        main.drawInto(framebuffer, width, height)
         checkGl("draw")
+    }
+
+    private companion object {
+        val WHOLE = floatArrayOf(0f, 0f, 1f, 1f)
     }
 }

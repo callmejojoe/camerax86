@@ -2,7 +2,10 @@ package com.example.camerax86.processing
 
 val NoProfile = ProcessingProfile(id = "none", label = "None")
 
-val WarmProfile = ProcessingProfile("warm", "Warm", Look(1.1f, 1.05f, 0.08f))
+val WarmProfile = ProcessingProfile(
+    "warm", "Warm",
+    Look(LookProperty.SATURATION to 10f, LookProperty.CONTRAST to 10f, LookProperty.TEMPERATURE to 40f)
+)
 val CustomProfile = ProcessingProfile("custom", "Custom")
 
 val ProcessingProfiles = listOf(NoProfile, WarmProfile, CustomProfile)

@@ -30,4 +30,11 @@ class TilesTest {
         assertEquals(tiles.maxOf { it.width }, tiles.first().width)
         assertEquals(tiles.maxOf { it.height }, tiles.first().height)
     }
+
+    @Test
+    fun theMarginStopsAtTheEdgeOfThePicture() {
+        assertEquals(Tile(0, 0, 36, 36), Tile(0, 0, 32, 32).grownBy(4, 100, 75))
+        assertEquals(Tile(28, 28, 40, 40), Tile(32, 32, 32, 32).grownBy(4, 100, 75))
+        assertEquals(Tile(92, 60, 8, 15), Tile(96, 64, 4, 11).grownBy(4, 100, 75))
+    }
 }

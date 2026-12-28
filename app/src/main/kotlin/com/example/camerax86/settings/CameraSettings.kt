@@ -1,6 +1,7 @@
 package com.example.camerax86.settings
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -8,6 +9,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.core.content.edit
 import com.example.camerax86.processing.NoProfile
 import com.example.camerax86.processing.Look
+import com.example.camerax86.processing.LookProperty
 
 enum class FlashMode(val label: String, val cameraX: Int) {
     OFF("Off", ImageCapture.FLASH_MODE_OFF),
@@ -70,6 +72,21 @@ data class CameraSettings(
     )
 }
 
+fun SharedPreferences.readLook(): Look {
+    // Older versions had three sliders, with other scales.
+    val old = mapOf(
+        LookProperty.SATURATION to (getFloat("saturation", 1f) - 1) * 100,
+        LookProperty.CONTRAST to (getFloat("contrast", 1f) - 1) * 200,
+        LookProperty.TEMPERATURE to getFloat("warmth", 0f) * 500
+    )
+    return Look(*LookProperty.entries.map { it to getFloat("look_${it.key}", old[it] ?: it.neutral) }.toTypedArray())
+}
+
+fun SharedPreferences.Editor.putLook(look: Look) {
+    LookProperty.entries.forEach { putFloat("look_${it.key}", look[it]) }
+    listOf("saturation", "contrast", "warmth").forEach(::remove)
+}
+
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("camera", Context.MODE_PRIVATE)
     private val facings = listOf(CameraSelector.LENS_FACING_BACK, CameraSelector.LENS_FACING_FRONT)
@@ -95,11 +112,7 @@ class SettingsStore(context: Context) {
             grid = prefs.getBoolean("grid", default.grid),
             accent = enumPref("accent", default.accent),
             // new in load()
-            look = Look(
-                prefs.getFloat("saturation", 1f),
-                prefs.getFloat("contrast", 1f),
-                prefs.getFloat("warmth", 0f)
-            )
+            look = prefs.readLook()
         )
     }
 
@@ -115,9 +128,7 @@ class SettingsStore(context: Context) {
         putBoolean("grid", s.grid)
         putString("accent", s.accent.name)
         // new in save()
-        putFloat("saturation", s.look.saturation)
-        putFloat("contrast", s.look.contrast)
-        putFloat("warmth", s.look.warmth)
+        putLook(s.look)
     }
 
     /** Null until the RAW test has run for this camera. [key] should change with the firmware. */

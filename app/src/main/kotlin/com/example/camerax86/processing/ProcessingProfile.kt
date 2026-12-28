@@ -11,5 +11,5 @@ class ProcessingProfile(
     val look: Look? = null
 ) {
     /** Gets the upright photo off the main thread. Null if there is nothing to change. */
-    val process: ((Bitmap) -> Bitmap)? get() = look?.takeIf { it != Look() }?.let { it::apply }
+    val process: ((Bitmap) -> Bitmap)? get() = look?.takeUnless { it.isNeutral }?.let { it::apply }
 }

@@ -3,7 +3,6 @@ package com.example.camerax86.processing
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLSurface
-import android.opengl.GLES20
 import android.view.Surface
 import java.io.IOException
 
@@ -71,22 +70,4 @@ class Egl {
     }
 
     private fun eglError(step: String) = IOException("$step failed, EGL error 0x%x".format(EGL14.eglGetError()))
-}
-
-fun checkGl(step: String) {
-    val code = GLES20.glGetError()
-    if (code != GLES20.GL_NO_ERROR) throw IOException("OpenGL error 0x%x in $step".format(code))
-}
-
-/** @param target the kind of texture, see [LookShader] */
-fun createTexture(target: Int): Int {
-    val names = IntArray(1)
-    GLES20.glGenTextures(1, names, 0)
-    GLES20.glBindTexture(target, names[0])
-    GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-    GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-    GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-    GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-    checkGl("texture")
-    return names[0]
 }

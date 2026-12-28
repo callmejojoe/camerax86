@@ -288,6 +288,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
             imageCapture = capture
 
             val actual = capture.resolutionInfo?.resolution
+            if (actual != null) previewEffect.photoLength = maxOf(actual.width, actual.height)
             if (!testingRaw && size != null && actual != null && actual != size) {
                 return dropSize(size, actual)
             }

@@ -8,12 +8,12 @@ import android.opengl.GLUtils
 import android.os.SystemClock
 import com.example.camerax86.logging.AppLog
 import com.example.camerax86.logging.LogLevel
-import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /** Every phone can do this much, and the pieces stay small in graphics memory. */
 private const val TILE_LIMIT = 2048
+private const val SMALL_LONG_SIDE = 1024
 
 /**
  * Draws the photo with the same shader as the viewfinder. Blocks, so call it off the main thread.
@@ -25,7 +25,7 @@ fun Look.apply(photo: Bitmap): Bitmap {
     try {
         val limit = IntArray(1)
         GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, limit, 0)
-        val tiles = tilesOf(photo.width, photo.height, minOf(limit[0], TILE_LIMIT))
+        val tiles = tilesOf(photo.width, photo.height, minOf(limit[0], TILE_LIMIT) - 2 * SHARPNESS_REACH)
         val result = draw(photo, tiles)
         AppLog.write(
             LogLevel.INFO, "Processing", "Drew $this on ${photo.width}x${photo.height} in " +
@@ -44,56 +44,67 @@ private fun Look.draw(photo: Bitmap, tiles: List<Tile>): Bitmap {
     val canvas = Canvas(result)
     val shader = LookShader(GLES20.GL_TEXTURE_2D)
     val source = createTexture(GLES20.GL_TEXTURE_2D)
-    // Pixels map one to one, so never mix neighbours.
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+    if (shader.needsSurroundings(this)) {
+        val small = shrink(photo)
+        upload(small, source)
+        if (small !== photo) small.recycle()
+        shader.readSurroundings(source, UNCHANGED, photo.width, photo.height)
+    }
     // The first tile is the largest.
-    val width = tiles.first().width
-    val height = tiles.first().height
-    drawInto(createTexture(GLES20.GL_TEXTURE_2D), width, height)
-    val pixels = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
+    val output = GlCanvas(tiles.first().width, tiles.first().height)
+    val pixels = ByteBuffer.allocateDirect(tiles.first().width * tiles.first().height * 4)
+        .order(ByteOrder.nativeOrder())
 
     for (tile in tiles) {
-        val piece = Bitmap.createBitmap(tile.width, tile.height, Bitmap.Config.ARGB_8888, true, colors)
-        Canvas(piece).drawBitmap(photo, -tile.x.toFloat(), -tile.y.toFloat(), null)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, source)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, piece, 0)
-        checkGl("upload")
+        // Sharpening looks at the neighbours, so without them the tiles would have visible borders.
+        val around = tile.grownBy(SHARPNESS_REACH, photo.width, photo.height)
+        val piece = Bitmap.createBitmap(around.width, around.height, Bitmap.Config.ARGB_8888, true, colors)
+        Canvas(piece).drawBitmap(photo, -around.x.toFloat(), -around.y.toFloat(), null)
+        upload(piece, source)
+        piece.recycle()
         // Bitmaps and OpenGL count rows from opposite ends, but that cancels out on the way back.
-        shader.draw(source, UNCHANGED, this, tile.width, tile.height)
+        shader.draw(
+            source, tile.within(around), this, tile.width, tile.height, scale = 1f,
+            area = floatArrayOf(
+                tile.x.toFloat() / photo.width, tile.y.toFloat() / photo.height,
+                tile.width.toFloat() / photo.width, tile.height.toFloat() / photo.height
+            ),
+            framebuffer = output.framebuffer
+        )
         pixels.clear()
         GLES20.glReadPixels(
             0, 0, tile.width, tile.height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels
         )
         checkGl("read back")
-        piece.copyPixelsFromBuffer(pixels)
-        canvas.drawBitmap(piece, tile.x.toFloat(), tile.y.toFloat(), null)
-        piece.recycle()
+        val drawn = Bitmap.createBitmap(tile.width, tile.height, Bitmap.Config.ARGB_8888, true, colors)
+        drawn.copyPixelsFromBuffer(pixels)
+        canvas.drawBitmap(drawn, tile.x.toFloat(), tile.y.toFloat(), null)
+        drawn.recycle()
     }
     return result
 }
 
-/** From here on, everything is drawn into [texture] instead of on a surface. */
-private fun drawInto(texture: Int, width: Int, height: Int) {
+private fun upload(bitmap: Bitmap, texture: Int) {
     GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
-    GLES20.glTexImage2D(
-        GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
-        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
-    )
-    val names = IntArray(1)
-    GLES20.glGenFramebuffers(1, names, 0)
-    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, names[0])
-    GLES20.glFramebufferTexture2D(
-        GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, texture, 0
-    )
-    val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
-    if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) throw IOException("Can't draw offscreen, status 0x%x".format(status))
-    checkGl("offscreen setup")
+    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+    checkGl("upload")
 }
 
-private val UNCHANGED = floatArrayOf(
-    1f, 0f, 0f, 0f,
-    0f, 1f, 0f, 0f,
-    0f, 0f, 1f, 0f,
-    0f, 0f, 0f, 1f
-)
+/** Halves it until it is about as large as the viewfinder. Halving uses every pixel. */
+private fun shrink(photo: Bitmap): Bitmap {
+    var small = photo
+    while (maxOf(small.width, small.height) > SMALL_LONG_SIDE) {
+        val half = Bitmap.createScaledBitmap(small, maxOf(small.width / 2, 1), maxOf(small.height / 2, 1), true)
+        if (small !== photo) small.recycle()
+        small = half
+    }
+    return small
+}
+
+/** From the corners of the tile to those of the [outer] one that has been uploaded. */
+private fun Tile.within(outer: Tile) = UNCHANGED.copyOf().also {
+    it[0] = width.toFloat() / outer.width
+    it[5] = height.toFloat() / outer.height
+    it[12] = (x - outer.x).toFloat() / outer.width
+    it[13] = (y - outer.y).toFloat() / outer.height
+}

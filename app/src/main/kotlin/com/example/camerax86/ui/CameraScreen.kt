@@ -3,6 +3,7 @@ package com.example.camerax86.ui
 import android.util.Size
 import android.view.HapticFeedbackConstants
 import android.view.TextureView
+import androidx.activity.compose.BackHandler
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -40,6 +41,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.camerax86.camera.CameraControls
 import com.example.camerax86.photo.PhotoCamera
+import com.example.camerax86.processing.CustomProfile
 import com.example.camerax86.settings.ShutterTimer
 import com.example.camerax86.video.RecordState
 import com.example.camerax86.video.VideoCamera
@@ -67,6 +69,7 @@ fun CameraScreen(
 ) {
     var mode by rememberSaveable { mutableStateOf(CaptureMode.PHOTO) }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
+    var editing by rememberSaveable { mutableStateOf(false) }
     val blink = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val view = LocalView.current
@@ -136,6 +139,8 @@ fun CameraScreen(
 
     val isVideo = mode == CaptureMode.VIDEO
     val controls: CameraControls = if (isVideo) video else camera
+    val editingLook = editing && !isVideo && camera.profile.id == CustomProfile.id
+    BackHandler(editingLook) { editing = false }
     val size = if (isVideo) video.option?.let { Size(it.width, it.height) } else camera.photoSize
     val ratio = if (size == null) 3f / 4f
         else minOf(size.width, size.height).toFloat() / maxOf(size.width, size.height)
@@ -143,7 +148,10 @@ fun CameraScreen(
         ratio,
         Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding(),
         top = {
-            if (isVideo) VideoBar(video, onOpen = { sheet = it }) else SettingsBar(camera, onOpen = { sheet = it })
+            if (isVideo) VideoBar(video, onOpen = { sheet = it }) else SettingsBar(camera, onOpen = {
+                editing = false
+                sheet = it
+            })
         },
         finder = {
             Viewfinder(
@@ -170,11 +178,14 @@ fun CameraScreen(
         floating = {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Message(controls)
-                FloatingControls(controls, Modifier.padding(bottom = 8.dp))
+                if (!editingLook) FloatingControls(controls, Modifier.padding(bottom = 8.dp))
             }
         },
         bottom = {
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (editingLook) LookEditor(
+                settings.look, onChange = { camera.update(camera.settings.copy(look = it)) },
+                onDone = { editing = false }
+            ) else Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (isVideo && video.option != null) Text(
                     "%.0f MB/min · %.1f GB free".format(video.megabytesPerMinute, video.freeBytes / 1e9),
                     color = DimmedWhite, fontSize = 12.sp
@@ -210,7 +221,14 @@ fun CameraScreen(
     }
     when (sheet) {
         Sheet.RESOLUTION -> ResolutionSheet(camera, onDismiss = { sheet = null })
-        Sheet.SETTINGS -> SettingsSheet(camera, openLogs, onDismiss = { sheet = null })
+        Sheet.SETTINGS -> SettingsSheet(
+            camera,
+            onEditLook = {
+                sheet = null
+                editing = true
+            },
+            openLogs, onDismiss = { sheet = null }
+        )
         Sheet.VIDEO_SIZE -> VideoSizeSheet(video, onDismiss = { sheet = null })
         Sheet.VIDEO_SETTINGS -> VideoSettingsSheet(video, camera, openLogs, onDismiss = { sheet = null })
         null -> Unit
