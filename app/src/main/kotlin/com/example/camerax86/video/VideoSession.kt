@@ -13,7 +13,6 @@ import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
-import android.media.MediaRecorder
 import android.os.SystemClock
 import android.util.Range
 import android.util.Size
@@ -31,16 +30,30 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** A camera or GPU that breaks sooner than this would only break again. */
+const val WORKED_MS = 5000L
+
 /** Lives as long as the process, so a recording is still saved while the activity closes. */
 private val videoThread = Executors.newSingleThreadExecutor()
 val videoBackground = videoThread.asCoroutineDispatcher()
 
-/** What the preview needs. The camera is only touched when this changes. */
-data class SessionSetup(val caps: VideoCaps, val texture: SurfaceTexture, val preview: Size)
+/**
+ * What the camera has to deliver, and the viewfinder it is for. The camera is only touched when this
+ * changes, so starting a recording usually leaves it alone.
+ */
+data class SessionSetup(
+    val caps: VideoCaps,
+    val texture: SurfaceTexture,
+    /** The size of its frames. */
+    val input: Size,
+    val fps: Range<Int>?,
+    val route: FpsRoute
+)
 
 /**
- * The camera itself: opens and closes it and keeps one Camera2 session running, with or without a
- * recorder attached. Main thread only; the slow calls are moved to [videoBackground].
+ * The camera itself: opens and closes it and keeps one Camera2 session running, which feeds the
+ * [GpuPath] and knows nothing of recorders. Main thread only; the slow calls are moved to
+ * [videoBackground].
  *
  * @param controls asked for every request, so it always sends the latest ones
  * @param onLost after the camera went away by itself. The first is true if it broke, the second if it
@@ -54,13 +67,10 @@ class VideoSession(
 ) {
     private val manager = context.getSystemService(CameraManager::class.java)
 
-    /** Null when the session is gone or no longer fits, so the next sync makes a new one. */
-    var setup: SessionSetup? = null
     private var device: CameraDevice? = null
     private var deviceClosed = CompletableDeferred<Unit>()
     private var openedAt = 0L
     private var stream: Stream? = null
-    private var viewfinder: Pair<SurfaceTexture, Surface>? = null
 
     /** Written on [videoThread]. */
     @Volatile var lastResult: CaptureResult? = null
@@ -70,14 +80,13 @@ class VideoSession(
     val isOpen get() = device != null
     val isStreaming get() = stream != null
     val watcher get() = stream?.watcher
-    val preview get() = (stream?.setup ?: setup)?.preview
+    /** What is running now. Null if nothing is, so the next sync starts it. */
+    val setup get() = stream?.setup
 
     private class Stream(
         val session: CameraCaptureSession,
         val setup: SessionSetup,
-        val targets: List<Surface>,
-        val fps: Range<Int>?,
-        val route: FpsRoute,
+        val target: Surface,
         val watcher: Watcher
     )
 
@@ -89,6 +98,12 @@ class VideoSession(
         /** What the sensor really delivers. Repeated frames would share a time and count once. */
         @Volatile var sensorFps = 0.0
             private set
+
+        /** Starts measuring again. Call on [videoBackground]. */
+        fun restart() {
+            frames = 0
+            sensorFps = 0.0
+        }
 
         override fun onCaptureCompleted(
             session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult
@@ -156,45 +171,30 @@ class VideoSession(
         val closing = device
         device = null
         stream = null
-        setup = null
         lastResult = null
         if (closing != null) {
             withContext(videoBackground) { runCatching { closing.close() } }
             withTimeoutOrNull(2000) { deviceClosed.await() }
                 ?: log(LogLevel.WARN, "Video", "The camera took too long to close")
         }
-        viewfinder?.second?.release()
-        viewfinder = null
     }
 
     private fun onCameraLost(camera: CameraDevice, why: String, broken: Boolean) {
         if (device !== camera) return
         device = null
         stream = null
-        setup = null
         log(LogLevel.ERROR, "Video", "Camera lost: $why")
-        onLost(broken, SystemClock.elapsedRealtime() - openedAt > 5000)
+        onLost(broken, SystemClock.elapsedRealtime() - openedAt > WORKED_MS)
     }
 
-    private fun surfaceOf(texture: SurfaceTexture): Surface {
-        viewfinder?.let { (owner, surface) -> if (owner === texture) return surface else surface.release() }
-        return Surface(texture).also { viewfinder = texture to it }
-    }
-
-    /** Replaces the current session and waits until frames really arrive. Also starts [recorder]. */
-    suspend fun startStream(
-        device: CameraDevice,
-        setup: SessionSetup,
-        recorder: MediaRecorder?,
-        gpu: GpuPath?,
-        fps: Range<Int>?,
-        route: FpsRoute
-    ) {
+    /**
+     * Replaces the current session and waits until frames really arrive.
+     *
+     * @param target from [GpuPath.inputFor]
+     */
+    suspend fun startStream(device: CameraDevice, setup: SessionSetup, target: Surface) {
         stream = null
         lastResult = null
-        val preview = setup.preview
-        setup.texture.setDefaultBufferSize(preview.width, preview.height)
-        val targets = listOfNotNull(surfaceOf(setup.texture), gpu?.input ?: recorder?.surface)
         val ready = CompletableDeferred<CameraCaptureSession>()
         val callback = object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(session: CameraCaptureSession) {
@@ -202,35 +202,29 @@ class VideoSession(
             }
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
-                ready.completeExceptionally(IOException("The camera refused preview $preview with ${targets.size} streams"))
+                ready.completeExceptionally(IOException("The camera refused ${setup.input} at ${setup.fps} fps"))
             }
         }
-        val type = if (route == FpsRoute.HIGH_SPEED) SessionConfiguration.SESSION_HIGH_SPEED
+        val type = if (setup.route == FpsRoute.HIGH_SPEED) SessionConfiguration.SESSION_HIGH_SPEED
             else SessionConfiguration.SESSION_REGULAR
-        val config = SessionConfiguration(type, targets.map(::OutputConfiguration), context.mainExecutor, callback)
-        config.sessionParameters = buildVideoRequest(device, setup, targets, fps, route, controls()).build()
-        if (recorder != null) {
-            // Only logged, since some phones say no to things that work.
-            val supported = withContext(videoBackground) {
-                runCatching { device.isSessionConfigurationSupported(config) }
-            }
-            log(LogLevel.INFO, "Video", "Session supported=${supported.getOrElse { "unknown ($it)" }}")
+        val config = SessionConfiguration(type, listOf(OutputConfiguration(target)), context.mainExecutor, callback)
+        config.sessionParameters = buildVideoRequest(device, setup, target, controls()).build()
+        // Only logged, since some phones say no to things that work.
+        val supported = withContext(videoBackground) {
+            runCatching { device.isSessionConfigurationSupported(config) }
         }
+        log(
+            LogLevel.INFO, "Video", "Camera to GPU: ${setup.input} at ${setup.fps} fps (${setup.route}), " +
+                "supported=${supported.getOrElse { "unknown ($it)" }}"
+        )
         withContext(videoBackground) { device.createCaptureSession(config) }
         val session = withTimeout(5000) { ready.await() }
-        val new = Stream(session, setup, targets, fps, route, Watcher())
-        stream = new
-        submit(new, buildVideoRequest(device, setup, targets, fps, route, controls()), repeating = true)
-        if (recorder != null) withContext(videoBackground) {
-            recorder.start()
-            gpu?.start()
-        }
+        val new = Stream(session, setup, target, Watcher())
+        submit(new, buildVideoRequest(device, setup, target, controls()), repeating = true)
         withTimeoutOrNull(4000) { new.watcher.firstResult.await() } ?: throw IOException("No frames arrived")
-    }
-
-    /** Stops the frames, so a recorder can be stopped without losing its end. */
-    fun stopRepeating() {
-        runCatching { stream?.session?.stopRepeating() }
+        if (this.device !== device) throw IOException("The camera went away")
+        stream = new
+        applyControls() // they could have changed meanwhile
     }
 
     private fun submit(stream: Stream, request: CaptureRequest.Builder, repeating: Boolean) {
@@ -249,9 +243,8 @@ class VideoSession(
     fun applyControls(afTrigger: Int? = null) {
         val stream = stream ?: return
         val device = device ?: return
-        if (setup == null) return
         try {
-            val request = buildVideoRequest(device, stream.setup, stream.targets, stream.fps, stream.route, controls())
+            val request = buildVideoRequest(device, stream.setup, stream.target, controls())
             if (afTrigger != null) request.set(CaptureRequest.CONTROL_AF_TRIGGER, afTrigger)
             submit(stream, request, repeating = afTrigger == null)
         } catch (e: CameraAccessException) {

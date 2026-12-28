@@ -27,14 +27,15 @@ The offline build works once Gradle has downloaded everything. If it can't find 
 
 ## Structure
 
-Kotlin and Jetpack Compose. Photos use CameraX; video uses Camera2 and MediaRecorder directly.
+Kotlin and Jetpack Compose. Photos use CameraX; video uses Camera2 and MediaRecorder directly,
+with every frame drawn by OpenGL in between.
 Everything is in `app/src/main/kotlin/com/example/camerax86/`:
 
 | Folder | What it does |
 | --- | --- |
 | `ui/` | The screens. `CameraScreen.kt` puts the parts together |
 | `photo/` | `PhotoCamera.kt` runs photo mode; capture, storage and gallery are beside it |
-| `video/` | `VideoCamera.kt` runs video mode. `VideoSession.kt` is the camera, `VideoPlanner.kt` picks how to record and what to fall back to |
+| `video/` | `VideoCamera.kt` runs video mode. `VideoSession.kt` is the camera, `GpuPath.kt` draws its frames in the viewfinder and the recording, `VideoPlanner.kt` picks how to record and what to fall back to |
 | `processing/` | Your own photo processing |
 | `capabilities/` | Everything the lenses and encoders say they can do |
 | `settings/` | What the user picked, and saving it |

@@ -2,12 +2,21 @@ package com.example.camerax86.processing
 
 import android.opengl.EGL14
 import android.opengl.EGLConfig
+import android.opengl.EGLExt
 import android.opengl.EGLSurface
+import android.util.Size
 import android.view.Surface
 import java.io.IOException
 
-/** An OpenGL ES 2 context. Belongs to the thread that creates it, so use and release it there. */
-class Egl {
+/** Not in the SDK's own constants. Asks for surfaces that a video encoder can read. */
+private const val EGL_RECORDABLE_ANDROID = 0x3142
+
+/**
+ * An OpenGL ES 2 context. Belongs to the thread that creates it, so use and release it there.
+ *
+ * @param recordable whether some of the windows belong to a video encoder
+ */
+class Egl(recordable: Boolean = false) {
     private val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val config: EGLConfig
     private val context: android.opengl.EGLContext
@@ -20,8 +29,8 @@ class Egl {
         val attributes = intArrayOf(
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE
-        )
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT
+        ) + (if (recordable) intArrayOf(EGL_RECORDABLE_ANDROID, 1) else intArrayOf()) + EGL14.EGL_NONE
         val configs = arrayOfNulls<EGLConfig>(1)
         val count = IntArray(1)
         if (!EGL14.eglChooseConfig(display, attributes, 0, configs, 0, 1, count, 0)) throw eglError("eglChooseConfig")
@@ -55,6 +64,21 @@ class Egl {
     fun show(window: EGLSurface) {
         EGL14.eglSwapInterval(display, 0)
         if (!EGL14.eglSwapBuffers(display, window)) throw eglError("eglSwapBuffers")
+    }
+
+    /** Hands what was drawn to a video encoder. Waits if it is behind, so that no frame gets replaced. */
+    fun record(window: EGLSurface, timeNanos: Long) {
+        EGL14.eglSwapInterval(display, 1)
+        EGLExt.eglPresentationTimeANDROID(display, window, timeNanos)
+        if (!EGL14.eglSwapBuffers(display, window)) throw eglError("eglSwapBuffers for the recorder")
+    }
+
+    /** Follows the view the window belongs to. */
+    fun sizeOf(window: EGLSurface): Size {
+        val size = IntArray(2)
+        EGL14.eglQuerySurface(display, window, EGL14.EGL_WIDTH, size, 0)
+        EGL14.eglQuerySurface(display, window, EGL14.EGL_HEIGHT, size, 1)
+        return Size(size[0], size[1])
     }
 
     fun destroyWindow(window: EGLSurface) {

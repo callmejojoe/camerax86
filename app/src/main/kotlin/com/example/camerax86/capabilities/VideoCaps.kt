@@ -25,8 +25,9 @@ class VideoCaps(
     val lens: LensCaps,
     val options: Map<VideoCodec, List<VideoOption>>,
     val encoders: Map<VideoCodec, VideoEncoderCaps>,
+    /** What the camera can deliver to the GPU. */
     val previewSizes: List<Size>,
-    /** For the preview while not recording. */
+    /** For the viewfinder, if recording needs a frame rate the camera doesn't list. */
     val previewFps: Range<Int>?,
     val sensorOrientation: Int,
     /** Starts at 0,0, like the coordinates in capture requests. */
@@ -156,8 +157,7 @@ fun readVideoCaps(context: Context, lens: LensCaps): VideoCaps {
                 high speed config=${streams.highSpeedVideoSizes.orEmpty().joinToString { "$it ${streams.highSpeedRanges(it)}" }.ifEmpty { "none" }}
                 vendor 60 FPS key=${vendorFpsKey?.name ?: "none"}
             """.trimIndent(),
-            "1080p30 vs 2K30" to compare(1920, 1080) + "\n" + compare(2560, 1440) +
-                "\nOnly the second is set up with a capture rate at first",
+            "1080p30 vs 2K30" to compare(1920, 1080) + "\n" + compare(2560, 1440),
             "Profiles" to profiles.entries.joinToString("\n") { (name, p) ->
                 "$name: ${p.videoFrameWidth}x${p.videoFrameHeight}@${p.videoFrameRate}, " +
                     "codec ${p.videoCodec}, ${p.videoBitRate / 1000} kbps"

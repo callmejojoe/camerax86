@@ -27,11 +27,11 @@ data class RecordPlan(
         "${mbpsLabel(bitrate)} ${if (sound) "with sound" else "no sound"}"
 }
 
-/** A recording in progress. [gpu] is null if the camera draws straight into the recorder. */
+/** A recording in progress. */
 class Recording(
     val plan: RecordPlan,
     val recorder: MediaRecorder,
-    val gpu: GpuPath?,
+    val gpu: GpuPath,
     val file: VideoFile,
     val watcher: VideoSession.Watcher
 ) {
@@ -75,7 +75,7 @@ fun MediaRecorder.prepareFor(
     setVideoEncodingBitRate(plan.bitrate)
     // Without this, MediaRecorder quietly shrinks anything above the phone's recording
     // profiles. At the same rate as the video it doesn't slow anything down.
-    if (plan.path != RecordPath.PLAIN) setCaptureRate(option.fps.toDouble())
+    setCaptureRate(option.fps.toDouble())
     if (plan.sound) {
         setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
         setAudioSamplingRate(AUDIO_SAMPLE_RATE)

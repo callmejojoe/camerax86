@@ -27,7 +27,6 @@ import com.example.camerax86.capabilities.LensCaps
 import com.example.camerax86.capabilities.VideoCaps
 import com.example.camerax86.capabilities.bitratesFor
 import com.example.camerax86.capabilities.optionsFor
-import com.example.camerax86.capabilities.previewOrder
 import com.example.camerax86.capabilities.readVideoCaps
 import com.example.camerax86.logging.AppLog
 import com.example.camerax86.logging.LogLevel
@@ -48,8 +47,8 @@ import kotlinx.coroutines.withContext
 private const val RESERVED_BYTES = 200_000_000L
 
 /**
- * Video mode: preview, controls and recording with Camera2 and MediaRecorder. The public state is
- * Compose state. Main thread only; the slow calls are moved to [videoBackground].
+ * Video mode: preview, controls and recording with Camera2, [GpuPath] and MediaRecorder. The public
+ * state is Compose state. Main thread only; the slow calls are moved to [videoBackground].
  *
  * [sync] brings the camera in line with what is wanted right now, so everything that changes the
  * situation (surface, lens, size, app going away) just calls it.
@@ -123,6 +122,7 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
     private var texture: SurfaceTexture? = null
     private var deviceTurn = 0
     private var thermalStatus = PowerManager.THERMAL_STATUS_NONE
+    private var gpu: GpuPath? = null
     private var recording: Recording? = null
     private var ticker: Job? = null
 
@@ -173,12 +173,10 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
                 requestSync()
             }
 
-            // TextureView resets the buffer size to its own size here.
-            override fun onSurfaceTextureSizeChanged(changed: SurfaceTexture, width: Int, height: Int) {
-                session.preview?.let { changed.setDefaultBufferSize(it.width, it.height) }
-            }
+            /** TextureView resizes its buffers by itself, and the GPU follows. */
+            override fun onSurfaceTextureSizeChanged(changed: SurfaceTexture, width: Int, height: Int) = Unit
 
-            /** False: the camera may still be drawing on it, so it is released after closing. */
+            /** False: the GPU may still be drawing on it, so it is released after closing. */
             override fun onSurfaceTextureDestroyed(old: SurfaceTexture): Boolean {
                 if (texture === old) texture = null
                 scope.launch {
@@ -237,9 +235,18 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
 
     private fun wanted(): SessionSetup? {
         if (!active || !started) return null
-        val caps = caps ?: return null
-        return SessionSetup(caps, texture ?: return null, previewSize(caps, option ?: return null) ?: return null)
+        val option = option ?: return null
+        val setup = setupFor(option, planner.pathFor(option, codec)) ?: return null
+        // Frame rates that need tricks are only for recording.
+        return if (option.route == FpsRoute.LISTED) setup
+            else setup.copy(fps = setup.caps.previewFps, route = FpsRoute.LISTED)
     }
+
+    /** What recording this takes. Null while there is no lens or no viewfinder. */
+    private fun setupFor(option: VideoOption, path: RecordPath): SessionSetup? = SessionSetup(
+        caps ?: return null, texture ?: return null, planner.inputSize(option, path),
+        Range(option.minFps, option.fps), option.route
+    )
 
     private suspend fun sync() = steps.withLock {
         val want = wanted()
@@ -248,28 +255,56 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
             if (want != null && want.texture === session.setup?.texture) return@withLock
             finish("Recording interrupted, video saved")
         }
-        if (want == session.setup && (want != null || !session.isOpen)) return@withLock
-        if (want == null || want.caps.lens.cameraId != session.cameraId) session.close()
-        if (want == null) return@withLock
+        if (want != null && want == session.setup) return@withLock
+        if (want == null) return@withLock shutDown()
+        if (want.caps.lens.cameraId != session.cameraId) session.close()
         try {
-            startPreview(want)
+            startCamera(want)
+            session.lastResult?.let { log(LogLevel.INFO, "Processing", "Video preview: ${describeVideoModes(it)}") }
         } catch (e: Exception) {
             session.close()
             fail("Camera unavailable", e)
         }
     }
 
-    private suspend fun startPreview(want: SessionSetup) {
+    /** From the camera through the GPU to the viewfinder. */
+    private suspend fun startCamera(want: SessionSetup) {
+        val gpu = gpu ?: withContext(videoBackground) { newGpu() }.also { gpu = it }
         val device = session.open(want.caps)
-        session.setup = want
-        session.startStream(device, want, null, null, want.caps.previewFps, FpsRoute.LISTED)
+        val input = withContext(videoBackground) {
+            gpu.showOn(want.texture)
+            gpu.inputFor(want.input)
+        }
+        session.startStream(device, want, input)
         renewLock()
-        session.lastResult?.let { log(LogLevel.INFO, "Processing", "Video preview: ${describeVideoModes(it)}") }
     }
 
-    /** In the video's shape, so the viewfinder shows what is recorded, and no bigger than the screen. */
-    private fun previewSize(caps: VideoCaps, option: VideoOption): Size? =
-        caps.previewSizes.minWithOrNull(previewOrder(option.ratio, context.resources.displayMetrics))
+    private fun newGpu(): GpuPath {
+        lateinit var path: GpuPath
+        path = GpuPath { context.mainExecutor.execute { onGpuBroke(path) } }
+        return path
+    }
+
+    private fun onGpuBroke(broken: GpuPath) {
+        log(LogLevel.ERROR, "Video", "GPU error: ${broken.error}")
+        val worked = broken.ageMs > WORKED_MS
+        scope.launch {
+            steps.withLock {
+                if (gpu !== broken) return@launch
+                finish(null)
+                shutDown()
+            }
+            if (worked) sync() else show("Graphics error, try reopening the app")
+        }
+    }
+
+    /** Closes everything, in the order it depends on each other. */
+    private suspend fun shutDown() {
+        session.close()
+        val old = gpu ?: return
+        gpu = null
+        withContext(videoBackground) { old.release() }
+    }
 
     private fun onCameraLost(broken: Boolean, worked: Boolean) {
         scope.launch {
@@ -453,69 +488,47 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
             }
         }
         state = RecordState.IDLE
-        // The session is broken or belongs to a dead recorder. sync() makes a new one.
-        session.setup = null
         if (errors.isNotEmpty()) fail("Couldn't start recording", errors.values.first())
     }
 
     private suspend fun startPlan(plan: RecordPlan, free: Long): Recording {
-        val caps = caps ?: throw IOException("No lens")
         val option = plan.option
-        // High speed sessions need the same size for both streams.
-        val preview = if (option.route == FpsRoute.HIGH_SPEED) Size(option.width, option.height)
-            else previewSize(caps, option) ?: throw IOException("No preview size")
-        val target = SessionSetup(caps, texture ?: throw IOException("No viewfinder"), preview)
-        val device = session.open(caps) // a failed attempt can take the camera down
-        session.setup = target
+        val target = setupFor(option, plan.path) ?: throw IOException("No lens or viewfinder")
+        if (gpu?.error != null) shutDown() // broken by the attempt before
+        if (target != session.setup) startCamera(target) // otherwise it already runs as it should
+        val gpu = gpu ?: throw IOException("No GPU")
+        val watcher = session.watcher ?: throw IOException("The camera stopped")
 
         val file = withContext(videoBackground) { videos.create() }
         var recorder: MediaRecorder? = null
-        var gpu: GpuPath? = null
         try {
             val ready = withContext(videoBackground) {
                 newRecorder(context).also {
                     recorder = it
-                    val front = caps.lens.facing == CameraSelector.LENS_FACING_FRONT
-                    val rotation = orientationHint(caps.sensorOrientation, deviceTurn, front)
+                    val front = target.caps.lens.facing == CameraSelector.LENS_FACING_FRONT
+                    val rotation = orientationHint(target.caps.sensorOrientation, deviceTurn, front)
                     it.prepareFor(plan, file, rotation, free - RESERVED_BYTES, ::log) { level, reason ->
                         recorderStopped(it, level, reason)
                     }
-                    gpu = openGpu(plan, it)
+                    gpu.connect(it.surface, Size(option.width, option.height), option.fps)
+                    watcher.restart()
+                    it.start()
+                    gpu.start()
                 }
             }
-            session.startStream(device, target, ready, gpu, Range(option.minFps, option.fps), option.route)
-            renewLock()
-            gpu?.error?.let { throw it }
-            return Recording(plan, ready, gpu, file, session.watcher ?: throw IOException("The camera stopped"))
+            gpu.error?.let { throw it }
+            if (!session.isStreaming) throw IOException("The camera stopped")
+            return Recording(plan, ready, gpu, file, watcher)
         } catch (e: Throwable) {
             withContext(videoBackground) {
-                gpu?.let { runCatching { it.stop() } }
+                runCatching { gpu.stop() }
                 recorder?.let { runCatching { it.reset() }; it.release() }
-                gpu?.release()
+                runCatching { gpu.disconnect() }
                 runCatching { file.descriptor.close() }
                 videos.delete(file.uri)
             }
             throw e
         }
-    }
-
-    /** Null if the camera draws straight into the recorder. */
-    private fun openGpu(plan: RecordPlan, recorder: MediaRecorder): GpuPath? {
-        val size = Size(plan.option.width, plan.option.height)
-        val input = when (plan.path) {
-            RecordPath.PLAIN, RecordPath.RATED -> return null
-            RecordPath.GPU -> size
-            RecordPath.GPU_LARGER -> planner.largerSizeFor(plan.option) ?: throw IOException("No larger size")
-        }
-        log(LogLevel.INFO, "Record", "GPU takes $input and draws $size")
-        lateinit var path: GpuPath
-        path = GpuPath(input, size, recorder.surface) {
-            context.mainExecutor.execute {
-                log(LogLevel.ERROR, "Record", "GPU error: ${path.error}")
-                if (recording?.gpu === path) stopRecording()
-            }
-        }
-        return path
     }
 
     private fun recorderStopped(recorder: MediaRecorder, level: LogLevel, reason: String) {
@@ -528,9 +541,20 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
 
     private suspend fun tick(current: Recording) {
         var ticks = 0
+        var minute = 0L
+        var before = current.gpu.count
         while (true) {
             delay(100)
             seconds = current.elapsedMs / 1000
+            if (seconds / 60 > minute) {
+                minute = seconds / 60
+                val now = current.gpu.count
+                log(
+                    LogLevel.INFO, "Record", "Minute $minute: %.2f fps, missed ${now.missed - before.missed} frames, "
+                        .format(now.fpsSince(before)) + "thermal status $thermalStatus"
+                )
+                before = now
+            }
             if (current.plan.sound) {
                 val peak = if (state == RecordState.RECORDING) {
                     runCatching { current.recorder.maxAmplitude }.getOrDefault(0)
@@ -555,36 +579,36 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
         recording = null
         level = null
         val elapsed = ended.elapsedMs
-        session.stopRepeating()
 
         val uri = ended.file.uri
         var stopError: Throwable? = null
+        var drawn = FrameCount()
         val info = withContext(videoBackground) {
-            ended.gpu?.let { runCatching { it.stop() } }
+            runCatching { ended.gpu.stop() }
+            drawn = ended.gpu.count
             stopError = runCatching { ended.recorder.stop() }.exceptionOrNull()
             runCatching { ended.recorder.release() }
-            ended.gpu?.release()
+            runCatching { ended.gpu.disconnect() }
             runCatching { ended.file.descriptor.close() }
             // Published before checking it, so it's safe even if the app is killed now.
             runCatching { videos.publish(uri) }.onFailure { log(LogLevel.ERROR, "Record", "Couldn't publish: $it") }
             runCatching { videos.inspect(uri) }.onFailure { log(LogLevel.ERROR, "Record", "Unreadable video: $it") }
                 .getOrNull()
         }
-        session.setup = null // it still points at the old recorder
         if (stopError != null) log(LogLevel.WARN, "Record", "Stopping reported: $stopError")
         if (reason != null) show(reason)
 
         if (info != null) {
-            verify(ended, info, cameraBroke)
+            verify(ended, info, drawn, cameraBroke)
             onSaved()
         } else {
             withContext(videoBackground) { videos.delete(uri) } // it can't be played
-            if (elapsed < 1000 && !cameraBroke && ended.gpu?.error == null) {
+            if (elapsed < 1000 && !cameraBroke && ended.gpu.error == null) {
                 log(LogLevel.WARN, "Record", "Stopped after $elapsed ms, before there was anything to save")
                 show("Too short to save")
             } else {
                 fail("The video couldn't be saved", stopError)
-                planFailed(ended.plan, "no playable video after $elapsed ms: ${ended.gpu?.error ?: stopError}")
+                planFailed(ended.plan, "no playable video after $elapsed ms: ${ended.gpu.error ?: stopError}")
             }
         }
         state = RecordState.IDLE
@@ -593,11 +617,9 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
 
     // After a recording: did it work, and if not, what now?
 
-    private fun verify(ended: Recording, info: VideoInfo, cameraBroke: Boolean) {
+    private fun verify(ended: Recording, info: VideoInfo, drawn: FrameCount, cameraBroke: Boolean) {
         val plan = ended.plan
-        val check = checkVideo(
-            plan, info, ended.watcher.sensorFps, ended.gpu?.frames, ended.gpu?.error, cameraBroke
-        )
+        val check = checkVideo(plan, info, ended.watcher.sensorFps, drawn, ended.gpu.error, cameraBroke)
         log(if (check.suspicious) LogLevel.WARN else LogLevel.INFO, "Verify", check.report)
         if (check.problem != null) planFailed(plan, check.problem) else if (check.conclusive) planWorked(plan)
     }
@@ -606,7 +628,7 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
         val failed = planner.rememberSuccess(plan)
         if (failed.isNotEmpty()) log(
             LogLevel.WARN, "Cause", "${plan.option.title} ${plan.codec.label} failed ${failed.joinToString { it.label }}, " +
-                "but works ${plan.path.label}.\n${explainPaths(plan.option, failed, plan.path)}"
+                "but works ${plan.path.label}.\n${explainPaths(plan.option, plan.path)}"
         )
     }
 
@@ -628,7 +650,7 @@ class VideoCamera(private val context: Context, private val onSaved: () -> Unit)
     private fun revertTo(target: RecordPlan?, plan: RecordPlan, why: String) {
         log(
             LogLevel.ERROR, "Cause", "${plan.option.title} ${plan.codec.label} failed: $why. " +
-                "${explainPaths(plan.option, planner.failedPathsOf(plan), null)}\nBack to ${target?.option?.title}"
+                "${explainPaths(plan.option, null)}\nBack to ${target?.option?.title}"
         )
         if (target == null) return show("${plan.option.fullTitle} failed")
         useSettingsOf(target)

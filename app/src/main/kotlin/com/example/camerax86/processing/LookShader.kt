@@ -125,6 +125,10 @@ void main() {
     gl_FragColor = vec4(applyLook(max(color + extra, 0.0)), 1.0);
 }"""
 
+/** For a neutral look: the same result without the work, which keeps the phone cooler. */
+private const val COPY_SHADER = """
+void main() { gl_FragColor = vec4(texture2D(picture, texel).rgb, 1.0); }"""
+
 /** Shrinks the picture to its brightness. Averages, because skipping pixels would flicker. */
 private const val SHRINK_SHADER = """
 uniform vec2 across; // one drawn pixel, in the texture
@@ -161,7 +165,7 @@ private const val SURROUNDINGS_LONG_SIDE = 256
 const val SHARPNESS_REACH = 4
 
 /**
- * Draws a texture with a [Look], for the viewfinder and for photos. Needs a current OpenGL context,
+ * Draws a texture with a [Look], for the viewfinder, photos and videos. Needs a current OpenGL context,
  * and stays with it. If [needsSurroundings], call [readSurroundings] before [draw].
  *
  * @param target GL_TEXTURE_EXTERNAL_OES for frames straight from the camera, or GL_TEXTURE_2D
@@ -169,6 +173,7 @@ const val SHARPNESS_REACH = 4
 class LookShader(private val target: Int) {
     private val picture = if (target == GLES11Ext.GL_TEXTURE_EXTERNAL_OES) CAMERA_PICTURE else PLAIN_PICTURE
     private val main = GlProgram(VERTEX_SHADER, picture + COMMON + LOOK + FRAGMENT_SHADER)
+    private val copy by lazy { GlProgram(VERTEX_SHADER, picture + COMMON + COPY_SHADER) }
     private val shrink by lazy { GlProgram(VERTEX_SHADER, picture + COMMON + SHRINK_SHADER) }
     private val blur by lazy { GlProgram(VERTEX_SHADER, PLAIN_PICTURE + COMMON + BLUR_SHADER) }
 
@@ -228,6 +233,13 @@ class LookShader(private val target: Int) {
         texture: Int, matrix: FloatArray, look: Look, width: Int, height: Int, scale: Float,
         area: FloatArray = WHOLE, framebuffer: Int = 0
     ) {
+        if (look.isNeutral) {
+            copy.use()
+            copy.set("transform", *matrix)
+            GLES20.glBindTexture(target, texture)
+            copy.drawInto(framebuffer, width, height)
+            return checkGl("copy")
+        }
         main.use()
         if (look != shownLook) {
             look.uniforms().forEach { (name, values) -> main.set(name, *values) }

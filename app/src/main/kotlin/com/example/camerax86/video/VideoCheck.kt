@@ -1,6 +1,5 @@
 package com.example.camerax86.video
 
-
 /** How a saved file compares with what was asked for. */
 class VideoCheck(
     /** For the log. */
@@ -13,9 +12,9 @@ class VideoCheck(
     val conclusive: Boolean
 )
 
-/** @param gpuFrames what the GPU drew, or null if it wasn't used */
+/** @param drawn what the GPU handed to the recorder */
 fun checkVideo(
-    plan: RecordPlan, info: VideoInfo, sensorFps: Double, gpuFrames: Int?, gpuError: Throwable?, cameraBroke: Boolean
+    plan: RecordPlan, info: VideoInfo, sensorFps: Double, drawn: FrameCount, gpuError: Throwable?, cameraBroke: Boolean
 ): VideoCheck {
     val option = plan.option
     val sizeFits = maxOf(info.width, info.height) == maxOf(option.width, option.height) &&
@@ -24,15 +23,16 @@ fun checkVideo(
     // With a range such as 5 to 30, slowing down in the dark is normal.
     val slow = longEnough && option.minFps == option.fps && info.fps < option.fps * 0.9
     val repeated = longEnough && !slow && sensorFps > 0 && sensorFps < info.fps * 0.8
+    val gaps = drawn.missed > drawn.frames / 100
     val bitrateOff = info.bitrate !in (plan.bitrate * 0.6).toInt()..(plan.bitrate * 1.4).toInt()
     return VideoCheck(
         report = "Saved ${info.width}x${info.height}, %.2f fps, ${info.mimeType}\n".format(info.fps) +
             "Asked for $plan\nGot $info\nThe camera reported %.1f fps".format(sensorFps) +
-            (gpuFrames?.let { ", the GPU drew $it frames" } ?: "") +
+            ", the GPU drew ${drawn.frames} frames and missed ${drawn.missed}" +
             (if (repeated) "\nThe file has more frames than the camera reported, so some may be repeated" else "") +
             (if (bitrateOff) "\nBitrate is far off, which is normal for very still scenes" else "") +
             if (!longEnough) "\nToo short to judge the frame rate" else "",
-        suspicious = !sizeFits || slow || bitrateOff || repeated,
+        suspicious = !sizeFits || slow || bitrateOff || repeated || gaps,
         problem = when {
             gpuError != null -> "the GPU failed: $gpuError"
             cameraBroke -> "the camera failed while recording"

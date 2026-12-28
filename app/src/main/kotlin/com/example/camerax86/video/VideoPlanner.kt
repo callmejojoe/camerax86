@@ -22,7 +22,10 @@ class VideoPlanner(
     private val caps: () -> VideoCaps?,
     private val bitrateFor: (VideoOption, VideoCodec) -> Int
 ) {
-    private var failedPaths by mutableStateOf(store.failedPaths)
+    /** Without what older versions tried, which means nothing any more. */
+    private var failedPaths by mutableStateOf(
+        store.failedPaths.filterTo(mutableSetOf()) { key -> RecordPath.entries.any { " ${it.name} " in key } }.toSet()
+    )
     private var goodPaths = store.goodPaths
 
     val failedCount get() = failedPaths.size
@@ -34,11 +37,21 @@ class VideoPlanner(
 
     private fun keyOf(plan: RecordPlan) = pathKey(plan.option, plan.codec, plan.path)
 
-    fun largerSizeFor(option: VideoOption): Size? =
-        largerSize(caps()?.previewSizes.orEmpty().map { it.width to it.height }, option)
-            ?.let { Size(it.first, it.second) }
+    private val cameraSizes get() = caps()?.previewSizes.orEmpty().map { it.width to it.height }
 
-    private fun allPaths(option: VideoOption) = pathsFor(option, hasLarger = largerSizeFor(option) != null)
+    private fun allPaths(option: VideoOption): List<RecordPath> {
+        val sizes = cameraSizes
+        return pathsFor(option, option.width to option.height in sizes, largerSize(sizes, option) != null)
+    }
+
+    /** What to ask the camera for. */
+    fun inputSize(option: VideoOption, path: RecordPath): Size {
+        val larger = if (path == RecordPath.LARGER) largerSize(cameraSizes, option) else null
+        return Size(larger?.first ?: option.width, larger?.second ?: option.height)
+    }
+
+    /** The one to try first, so the viewfinder can run on it before recording. */
+    fun pathFor(option: VideoOption, codec: VideoCodec) = pathsToTry(option, codec).first()
 
     /** The one that worked before, then those that haven't failed. All of them if none is left. */
     private fun pathsToTry(option: VideoOption, codec: VideoCodec): List<RecordPath> {
@@ -48,7 +61,7 @@ class VideoPlanner(
     }
 
     private fun planFor(option: VideoOption, codec: VideoCodec, sound: Boolean) =
-        RecordPlan(option, codec, bitrateFor(option, codec), sound, pathsToTry(option, codec).first())
+        RecordPlan(option, codec, bitrateFor(option, codec), sound, pathFor(option, codec))
 
     private fun RecordPlan.withDefaultBitrate() =
         copy(bitrate = defaultBitrate(option, codec, caps().bitratesFor(codec)))

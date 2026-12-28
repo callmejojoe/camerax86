@@ -47,7 +47,7 @@ data class VideoOption(
     val minFps: Int,
     val fps: Int,
     val title: String,
-    /** One of the ordinary sizes, which the recorder needs no help with. */
+    /** One of the ordinary sizes, whose title says it all. */
     val standard: Boolean = false,
     val route: FpsRoute = FpsRoute.LISTED,
     val group: VideoGroup = VideoGroup.SAFE,

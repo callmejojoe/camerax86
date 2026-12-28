@@ -70,13 +70,13 @@ class VideoOptionsTest {
         VideoOption(1280, 720, 120, 120, "720p120", route = route, group = VideoGroup.SLOW_MO)
 
     @Test
-    fun directComesBeforeTheGpu() {
-        val options = build()
-        assertEquals(RecordPath.entries.toList(), pathsFor(options.titled("1080p30"), hasLarger = true))
-        val twoWays = listOf(RecordPath.RATED, RecordPath.GPU)
-        assertEquals(twoWays, pathsFor(options.titled("2K30"), hasLarger = false))
-        assertEquals(twoWays, pathsFor(slowMo(FpsRoute.UNLISTED), hasLarger = true))
-        assertEquals(listOf(RecordPath.RATED), pathsFor(slowMo(FpsRoute.HIGH_SPEED), hasLarger = true))
+    fun theCamerasOwnSizeComesFirstIfItIsListed() {
+        val option = build().titled("1080p30")
+        val same = listOf(RecordPath.SAME_SIZE)
+        assertEquals(same + RecordPath.LARGER, pathsFor(option, listed = true, hasLarger = true))
+        assertEquals(listOf(RecordPath.LARGER) + same, pathsFor(option, listed = false, hasLarger = true))
+        assertEquals("nothing else to try", same, pathsFor(option, listed = false, hasLarger = false))
+        assertEquals(same, pathsFor(slowMo(FpsRoute.UNLISTED), listed = true, hasLarger = true))
     }
 
     @Test
@@ -88,14 +88,11 @@ class VideoOptionsTest {
     }
 
     @Test
-    fun theFirstWayThatWorksNamesTheCause() {
+    fun theWayThatWorksNamesTheCause() {
         val option = build().titled("1080p30")
-        val plain = setOf(RecordPath.PLAIN)
-        assertTrue("recorder's default setup" in explainPaths(option, plain, RecordPath.RATED))
-        assertTrue("multiple of 16" in explainPaths(option, plain + RecordPath.RATED, RecordPath.GPU))
-        assertTrue("larger size" in explainPaths(option, plain, RecordPath.GPU_LARGER))
-        assertTrue("Every way failed" in explainPaths(option, RecordPath.entries.toSet(), null))
-        assertFalse("multiple of 16" in explainPaths(build().titled("2K30"), setOf(RecordPath.RATED), RecordPath.GPU))
+        assertTrue("multiple of 16" in explainPaths(option, RecordPath.LARGER))
+        assertFalse("multiple of 16" in explainPaths(build().titled("2K30"), RecordPath.LARGER))
+        assertTrue("Every way failed" in explainPaths(option, null))
     }
 
     @Test
@@ -139,12 +136,14 @@ class VideoOptionsTest {
 
     @Test
     fun savedFilesAreCheckedAgainstThePlan() {
-        val plan = RecordPlan(build().titled("1080p30"), VideoCodec.H264, 15_000_000, true, RecordPath.PLAIN)
+        val plan = RecordPlan(build().titled("1080p30"), VideoCodec.H264, 15_000_000, true, RecordPath.SAME_SIZE)
         val good = VideoInfo(1920, 1080, 90, "video/avc", 5000, 30.0, 15_000_000, true, 9_375_000)
-        fun check(info: VideoInfo, gpuError: Throwable? = null, cameraBroke: Boolean = false) =
-            checkVideo(plan, info, 30.0, null, gpuError, cameraBroke)
+        fun check(info: VideoInfo, gpuError: Throwable? = null, cameraBroke: Boolean = false, missed: Int = 0) =
+            checkVideo(plan, info, 30.0, FrameCount(150, missed), gpuError, cameraBroke)
         assertNull(check(good).problem)
         assertFalse(check(good).suspicious)
+        assertFalse("one can happen", check(good, missed = 1).suspicious)
+        assertTrue(check(good, missed = 5).suspicious)
         assertEquals("saved 1280x720", check(good.copy(width = 1280, height = 720)).problem)
         assertEquals("saved video/hevc", check(good.copy(mimeType = "video/hevc")).problem)
         assertEquals("only 20.0 fps", check(good.copy(fps = 20.0)).problem)
