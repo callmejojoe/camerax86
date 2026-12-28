@@ -1,5 +1,6 @@
 package com.example.camerax86.video
 
+import com.example.camerax86.processing.FLIPPED
 import kotlin.math.log10
 import kotlin.math.min
 
@@ -8,6 +9,20 @@ import kotlin.math.min
 /** Clockwise turn a player has to apply. [device] is how far the phone is turned clockwise. */
 fun orientationHint(sensor: Int, device: Int, front: Boolean): Int =
     (sensor + (if (front) -device else device) + 360) % 360
+
+/**
+ * From the corners of the recorded frame to those of the camera's texture. Leaves the frame as it lies
+ * in memory, or [mirrored] left to right as seen by the viewer, who gets it turned by [rotation]:
+ * for a frame that lies on its side, that is top to bottom.
+ */
+fun recordingMatrix(rotation: Int, mirrored: Boolean): FloatArray {
+    val matrix = FLIPPED.copyOf() // OpenGL counts rows from the bottom
+    if (!mirrored) return matrix
+    val axis = if (rotation % 180 == 0) 0 else 1
+    matrix[axis * 5] *= -1f
+    matrix[12 + axis] = 1 - matrix[12 + axis]
+    return matrix
+}
 
 /** Nearest quarter turn for a reading from the orientation sensor. */
 fun quarterTurn(degrees: Int): Int = (degrees + 45) / 90 * 90 % 360

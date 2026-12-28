@@ -10,7 +10,6 @@ import android.os.SystemClock
 import android.util.Size
 import android.view.Surface
 import com.example.camerax86.processing.Egl
-import com.example.camerax86.processing.FLIPPED
 import com.example.camerax86.processing.Look
 import com.example.camerax86.processing.LookShader
 import com.example.camerax86.processing.UNCHANGED
@@ -54,7 +53,7 @@ class GpuPath(private val onError: () -> Unit) {
     @Volatile var videoLength = 1920
     val ageMs get() = SystemClock.elapsedRealtime() - createdAt
 
-    private class Recording(val window: EGLSurface, val size: Size, val times: FrameTimes)
+    private class Recording(val window: EGLSurface, val size: Size, val matrix: FloatArray, val times: FrameTimes)
 
     /** Only changed on the OpenGL thread. */
     @Volatile private var recording: Recording? = null
@@ -142,14 +141,14 @@ class GpuPath(private val onError: () -> Unit) {
     }
 
     /**
-     * Copies the frame as it lies in memory and leaves out the texture's own matrix, because that
-     * turns the frame upright for a screen. The recorder marks the rotation in the file instead.
+     * Leaves out the texture's own matrix, because that turns the frame upright for a screen. The
+     * recorder marks the rotation in the file instead.
      */
     private fun record(to: Recording, time: Long, look: Look) {
         val egl = egl ?: return
         val recorderTime = to.times.next(time) ?: return
         egl.makeCurrent(to.window)
-        shader?.draw(name, FLIPPED, look, to.size.width, to.size.height, scale = 1f, around = FLIPPED)
+        shader?.draw(name, to.matrix, look, to.size.width, to.size.height, scale = 1f, around = to.matrix)
         egl.record(to.window, recorderTime)
     }
 
@@ -173,10 +172,15 @@ class GpuPath(private val onError: () -> Unit) {
 
     // Recording, in the order of the calls
 
-    /** @param recorder its surface, after prepare() */
-    fun connect(recorder: Surface, size: Size, fps: Int) = onThread {
+    /**
+     * @param recorder its surface, after prepare()
+     * @param matrix see [recordingMatrix]
+     */
+    fun connect(recorder: Surface, size: Size, matrix: FloatArray, fps: Int) = onThread {
         val egl = egl ?: throw IllegalStateException("Released")
-        recording = Recording(egl.createWindow(recorder), size, FrameTimes(fps, ::offsetToRecorderClock))
+        recording = Recording(
+            egl.createWindow(recorder), size, matrix, FrameTimes(fps, ::offsetToRecorderClock)
+        )
     }
 
     /** Call after the recorder has started. Before that nobody would take the frames. */

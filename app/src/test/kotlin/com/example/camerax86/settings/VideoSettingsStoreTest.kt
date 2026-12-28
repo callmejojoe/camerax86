@@ -21,7 +21,7 @@ class VideoSettingsStoreTest {
                 (BACK to VideoCodec.HEVC) to 20_000_000,
                 (FRONT to VideoCodec.H264) to 5_000_000
             ),
-            stockProcessing = false, stabilise = true
+            stockProcessing = false, stabilise = true, mirror = true
         ).withSize(BACK, "2560x1440@30").withSize(BACK, "1280x720@30").withSize(FRONT, "1920x1080@30")
         store().save(settings)
         assertEquals(settings, store().load())

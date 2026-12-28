@@ -18,7 +18,9 @@ data class VideoSettings(
     val bitrates: Map<Pair<Int, VideoCodec>, Int> = emptyMap(),
     val stockProcessing: Boolean = true,
     /** Off by default: it crops the picture and not every size supports it. */
-    val stabilise: Boolean = false
+    val stabilise: Boolean = false,
+    /** Saves videos from the front lens the way the viewfinder shows them. */
+    val mirror: Boolean = false
 ) {
     fun withSize(facing: Int, key: String) =
         copy(sizes = sizes + (facing to (listOf(key) + sizes[facing].orEmpty()).distinct()))
@@ -44,7 +46,8 @@ class VideoSettingsStore(private val prefs: SharedPreferences) {
                 prefs.getInt(key, old).takeIf { it > 0 }?.let { (facing to itsCodec) to it }
             }.filterNotNull().toMap(),
             stockProcessing = prefs.getBoolean("stock", true),
-            stabilise = prefs.getBoolean("stabilise", false)
+            stabilise = prefs.getBoolean("stabilise", false),
+            mirror = prefs.getBoolean("mirror", false)
         )
     }
 
@@ -55,6 +58,7 @@ class VideoSettingsStore(private val prefs: SharedPreferences) {
         remove("bitrate")
         putBoolean("stock", s.stockProcessing)
         putBoolean("stabilise", s.stabilise)
+        putBoolean("mirror", s.mirror)
     }
 
     private fun <T> eachBitrate(block: (facing: Int, codec: VideoCodec, key: String) -> T): List<T> =

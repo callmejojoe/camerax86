@@ -10,7 +10,7 @@ A photo and video app that asks each lens what it can really do and only shows t
 It's an early version (0.1.0), and the interface is still temporary.
 
 - **Photo**: JPEG, PNG or DNG at the lens's largest size, flash, timer, grid, mirrored selfies
-- **Video**: 2K, 1080p and 720p at 30 fps, in H.264, HEVC, AV1 or MPEG-4, with adjustable bitrate
+- **Video**: 2K, 1080p and 720p at 30 fps, in H.264, HEVC, AV1 or MPEG-4, with adjustable bitrate, mirrored selfies
 - **Both**: tap to focus, hold to lock, zoom, manual ISO and shutter speed, accent colours, in-app logs
 
 ## Build

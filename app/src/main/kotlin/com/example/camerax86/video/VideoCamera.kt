@@ -130,6 +130,8 @@ class VideoCamera(
     val stockProcessing get() = settings.stockProcessing || lens?.canTurnOffProcessing != true
     val profile get() = if (stockProcessing) NoProfile else selectedProfile()
     private val wantedLook get() = if (stockProcessing) Look() else selectedLook()
+    /** The viewfinder always mirrors the front lens. This is about the saved video. */
+    val canMirror get() = lens?.facing == CameraSelector.LENS_FACING_FRONT
     val canStabilise get() = caps?.canStabilise == true
     val hasTorch get() = caps?.hasTorch == true
     val failedCount get() = planner.failedCount
@@ -572,7 +574,10 @@ class VideoCamera(
                     it.prepareFor(plan, file, rotation, free - RESERVED_BYTES, ::log) { level, reason ->
                         recorderStopped(it, level, reason)
                     }
-                    gpu.connect(it.surface, Size(option.width, option.height), option.fps)
+                    gpu.connect(
+                        it.surface, Size(option.width, option.height),
+                        recordingMatrix(rotation, mirrored = front && settings.mirror), option.fps
+                    )
                     watcher.restart()
                     it.start()
                     gpu.start()
@@ -779,6 +784,7 @@ class VideoCamera(
         "video=${option?.key}", "codec=${codec.label}", "bitrate=${mbpsLabel(bitrate)}", "mic=$hasMic",
         "stock=$stockProcessing", "profile=${profile.id}",
         "reduced=${reducedEffects.joinToString("+") { it.key }.ifEmpty { "none" }}", "stabilise=${settings.stabilise && canStabilise}", "torch=$torch",
+        "mirror=${settings.mirror && canMirror}",
         "zoom=%.2f".format(zoom), "exposure=${manualExposure ?: "auto"}", "lock=${activeLock ?: "none"}"
     ).joinToString(" ")
 }

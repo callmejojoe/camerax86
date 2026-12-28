@@ -67,6 +67,9 @@ fun VideoSettingsSheet(
             if (video.canStabilise) {
                 SwitchRow("Stabilisation", settings.stabilise) { video.update(settings.copy(stabilise = it)) }
             }
+            if (video.canMirror) {
+                SwitchRow("Mirror saved video", settings.mirror) { video.update(settings.copy(mirror = it)) }
+            }
             if (video.lens?.canTurnOffProcessing == true) {
                 ProcessingRows(camera, video.stockProcessing, onEditLook) {
                     video.update(settings.copy(stockProcessing = it))

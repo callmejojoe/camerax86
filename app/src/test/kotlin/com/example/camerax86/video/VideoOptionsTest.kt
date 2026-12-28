@@ -170,6 +170,22 @@ class VideoOptionsTest {
     }
 
     @Test
+    fun mirroredVideosAreMirroredForTheViewer() {
+        /** Where the camera's picture is read for a point of the recorded frame, both counted from the top left. */
+        fun source(matrix: FloatArray, at: Pair<Float, Float>): Pair<Float, Float> {
+            val (x, y) = at.first to 1 - at.second // OpenGL counts from the bottom left
+            return matrix[0] * x + matrix[4] * y + matrix[12] to matrix[1] * x + matrix[5] * y + matrix[13]
+        }
+        for (rotation in listOf(0, 90, 180, 270)) {
+            // Also where a point the viewer sees lies in the recorded frame.
+            fun inFrame(x: Float, y: Float) = viewToSensor(x, y, rotation, mirrored = false)
+            val seen = inFrame(0.25f, 0.125f)
+            assertEquals("plain, $rotation", seen, source(recordingMatrix(rotation, false), seen))
+            assertEquals("mirrored, $rotation", inFrame(0.75f, 0.125f), source(recordingMatrix(rotation, true), seen))
+        }
+    }
+
+    @Test
     fun tapsLandOnTheRightPartOfTheSensor() {
         assertEquals(0.5f to 0.5f, viewToSensor(0.5f, 0.5f, 90, mirrored = false))
         // The sensor's top left corner is shown top right on the back camera.
