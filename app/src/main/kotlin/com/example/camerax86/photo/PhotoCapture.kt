@@ -69,13 +69,19 @@ class PhotoCapture(
                     val buffer = it.planes[0].buffer
                     ByteArray(buffer.remaining()).also(buffer::get)
                 }
+                val notMade = "Couldn't make the $format, saved the original"
+                var problem = notMade
                 try {
                     val upright = decodeUpright(jpeg, rotation, mirror)
-                    val developed = process?.invoke(upright) ?: upright
+                    val developed = if (process == null) upright else {
+                        problem = "Couldn't apply the profile, saved the original"
+                        process(upright).also { upright.recycle() }
+                    }
+                    problem = notMade
                     SavedPhoto(photos.saveBitmap(developed, format), format.mimeType)
                 } catch (e: Throwable) { // includes running out of memory: keep the shot anyway
                     val uri = photos.saveJpegBytes(jpeg, rotation, mirror)
-                    main.execute { onProblem("Couldn't make the $format, saved a JPEG", e) }
+                    main.execute { onProblem(problem, e) }
                     SavedPhoto(uri, PhotoFormat.JPEG.mimeType)
                 }
             }

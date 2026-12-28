@@ -7,6 +7,9 @@ class ProcessingProfile(
     /** Saved in preferences, so don't change it once released. */
     val id: String,
     val label: String,
-    /** Gets the upright photo off the main thread. Null saves the camera's file untouched. */
-    val process: ((Bitmap) -> Bitmap)? = null
-)
+    /** Shown in the viewfinder and put on the photo. Null or neutral saves the camera's file untouched. */
+    val look: Look? = null
+) {
+    /** Gets the upright photo off the main thread. Null if there is nothing to change. */
+    val process: ((Bitmap) -> Bitmap)? get() = look?.takeIf { it != Look() }?.let { it::apply }
+}

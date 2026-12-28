@@ -24,6 +24,7 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCase
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.runtime.getValue
@@ -58,7 +59,8 @@ import java.util.concurrent.ExecutionException
 import kotlinx.coroutines.flow.update
 import com.example.camerax86.processing.CustomProfile
 import com.example.camerax86.processing.ProcessingProfile
-import com.example.camerax86.processing.apply
+import com.example.camerax86.processing.Look
+import com.example.camerax86.processing.PreviewEffect
 
 
 /**
@@ -109,6 +111,11 @@ class PhotoCamera(private val context: Context) : CameraControls {
     /** True while video mode has the camera. */
     private var released = false
 
+    private val previewEffect = PreviewEffect { error -> main.execute { onPreviewEffectFailed(error) } }
+    private var previewEffectWorks = true
+    /** The camera has to be set up again, but not before the photo is saved. */
+    private var rebindAfterPhoto = false
+
     private var bindId = 0
     private var workingSettings: CameraSettings? = null
     private var triedDefaults = false
@@ -142,6 +149,9 @@ class PhotoCamera(private val context: Context) : CameraControls {
     val stockProcessing get() = settings.stockProcessing || lens?.canTurnOffProcessing != true
     val profile
         get() = if (stockProcessing) NoProfile else profileWithId(settings.profileId)
+    /** What the profile does to the picture, with the sliders' values if it is the custom one. */
+    private val look: Look?
+        get() = if (profile.id == CustomProfile.id) settings.look else profile.look
     /** Only the largest, which comes first. If it turns out not to work, the next one takes over. */
     val photoSizes get() = lens?.sizesFor(format).orEmpty().take(1)
     // Every size the lens reports, not offered for now:
@@ -159,6 +169,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
             override fun onStart(owner: LifecycleOwner) = rotationListener.enable()
             override fun onResume(owner: LifecycleOwner) = gallery.refresh()
             override fun onStop(owner: LifecycleOwner) = rotationListener.disable()
+            override fun onDestroy(owner: LifecycleOwner) = previewEffect.release()
         })
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -266,7 +277,12 @@ class PhotoCamera(private val context: Context) : CameraControls {
             // No ViewPort: it would make CameraX crop and re-encode the photo. The preview crops
             // itself to the photo's shape instead, see previewResolution().
             val selector = CameraSelector.Builder().requireLensFacing(lens.facing).build()
-            val camera = provider.bindToLifecycle(owner, selector, preview, capture)
+            val useCases = UseCaseGroup.Builder().addUseCase(preview).addUseCase(capture)
+            // For every profile, also None, so that switching between them doesn't set up the camera again.
+            val live = !stockProcessing && !testingRaw && previewEffectWorks
+            if (live) useCases.addEffect(previewEffect)
+            previewEffect.look = look ?: Look()
+            val camera = provider.bindToLifecycle(owner, selector, useCases.build())
             preview.surfaceProvider = view.surfaceProvider
             this.camera = camera
             imageCapture = capture
@@ -276,7 +292,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
                 return dropSize(size, actual)
             }
             log(LogLevel.INFO, "Bind", "Camera set up, photo $actual, " +
-                "preview ${preview.resolutionInfo?.resolution}")
+                "preview ${preview.resolutionInfo?.resolution}" + if (live) " with live profile" else "")
             restoreControls(camera)
             watchState(camera, owner)
         } catch (e: Exception) {
@@ -346,6 +362,21 @@ class PhotoCamera(private val context: Context) : CameraControls {
         bind()
     }
 
+    /** A viewfinder without the profile is better than a frozen one. */
+    private fun onPreviewEffectFailed(error: Throwable) {
+        if (!previewEffectWorks) return
+        previewEffectWorks = false
+        fail("Can't show the profile live", error)
+        if (saving) rebindAfterPhoto = true else bind()
+    }
+
+    private fun onPhotoDone() {
+        saving = false
+        if (!rebindAfterPhoto) return
+        rebindAfterPhoto = false
+        bind()
+    }
+
     /** CameraX can refuse a size the phone reports. Stop offering it and go back. */
     private fun dropSize(size: Size, actual: Size) {
         fail("$size isn't available")
@@ -380,6 +411,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
         if (!new.needsRebind(settings)) {
             settings = new
             imageCapture?.flashMode = flash.cameraX
+            previewEffect.look = look ?: Look()
             // While a camera change is unproven, onFirstFrame() saves instead.
             if (workingSettings?.needsRebind(new) == false) store.save(new)
             return
@@ -512,9 +544,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
 
     fun takePhoto() {
         if (saving) return
-        val chosen =
-            if (profile.id == CustomProfile.id) ProcessingProfile("custom", "Custom", settings.look::apply)
-            else profile
+        val chosen = ProcessingProfile(profile.id, profile.label, look)
         val useCase = imageCapture ?: return show("The camera isn't ready")
         saving = true
         stillResult = null
@@ -522,7 +552,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
     }
 
     private fun onPhotoSaved(photo: SavedPhoto) {
-        saving = false
+        onPhotoDone()
         val still = stillResult
         when {
             still != null -> log(LogLevel.INFO, "Processing", "Photo: ${describeModes(still)}")
@@ -547,7 +577,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
     }
 
     private fun onPhotoFailed(error: Throwable) {
-        saving = false
+        onPhotoDone()
         fail("Photo failed", error)
         // JPEG always has to work, so don't get stuck on a format that doesn't.
         val aborted = (error as? ImageCaptureException)?.imageCaptureError == ImageCapture.ERROR_CAMERA_CLOSED
