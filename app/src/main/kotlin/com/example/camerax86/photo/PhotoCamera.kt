@@ -59,6 +59,7 @@ import java.util.concurrent.ExecutionException
 import kotlinx.coroutines.flow.update
 import com.example.camerax86.processing.CustomProfile
 import com.example.camerax86.processing.ProcessingProfile
+import com.example.camerax86.processing.ProcessingProfiles
 import com.example.camerax86.processing.Look
 import com.example.camerax86.processing.PreviewEffect
 
@@ -76,6 +77,9 @@ class PhotoCamera(private val context: Context) : CameraControls {
     private val photos = PhotoStore(context)
 
     var settings by mutableStateOf(store.load())
+        private set
+    /** The looks that the user saved. */
+    var presets by mutableStateOf(store.presets.load())
         private set
     override var lens by mutableStateOf<LensCaps?>(null)
         private set
@@ -148,7 +152,9 @@ class PhotoCamera(private val context: Context) : CameraControls {
     val flash get() = settings.flash.takeIf { it in lens?.flashModes.orEmpty() } ?: FlashMode.OFF
     val stockProcessing get() = settings.stockProcessing || lens?.canTurnOffProcessing != true
     val profile
-        get() = if (stockProcessing) NoProfile else profileWithId(settings.profileId)
+        get() = if (stockProcessing) NoProfile else profileWithId(settings.profileId, profiles)
+    /** The built-in ones, then the user's own. */
+    val profiles get() = ProcessingProfiles + presets
     /** What the profile does to the picture, with the sliders' values if it is the custom one. */
     private val look: Look?
         get() = if (profile.id == CustomProfile.id) settings.look else profile.look
@@ -421,6 +427,35 @@ class PhotoCamera(private val context: Context) : CameraControls {
         if (saving) return show("Still saving the last photo")
         settings = new
         bind()
+    }
+
+    /** Saves the custom look under a name and selects it. */
+    fun savePreset(name: String) {
+        val preset = store.presets.add(name, settings.look)
+        presets = store.presets.load()
+        update(settings.copy(profileId = preset.id))
+        log(LogLevel.INFO, "Presets", "Saved ${preset.label}: ${preset.look}")
+    }
+
+    /** True if the custom look would be lost by putting another one in its place. */
+    val customLookUnsaved get() = !settings.look.isNeutral && profiles.none { it.look == settings.look }
+
+    /** Puts the preset's values on the custom sliders and selects those. The preset stays as it is. */
+    fun copyToCustom(id: String) {
+        val look = presets.find { it.id == id }?.look ?: return
+        update(settings.copy(profileId = CustomProfile.id, look = look))
+    }
+
+    fun renamePreset(id: String, name: String) {
+        store.presets.rename(id, name)
+        presets = store.presets.load()
+    }
+
+    fun deletePreset(id: String) {
+        if (settings.profileId == id) update(settings.copy(profileId = NoProfile.id))
+        store.presets.delete(id)
+        presets = store.presets.load()
+        log(LogLevel.INFO, "Presets", "Deleted $id")
     }
 
     fun selectSize(size: Size) {

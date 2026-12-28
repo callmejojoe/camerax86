@@ -90,6 +90,7 @@ fun SharedPreferences.Editor.putLook(look: Look) {
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("camera", Context.MODE_PRIVATE)
     private val facings = listOf(CameraSelector.LENS_FACING_BACK, CameraSelector.LENS_FACING_FRONT)
+    val presets = PresetStore(prefs)
 
     fun load(): CameraSettings {
         val default = CameraSettings()

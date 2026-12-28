@@ -15,10 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.example.camerax86.photo.PhotoCamera
-import com.example.camerax86.processing.ProcessingProfiles
 import com.example.camerax86.video.VideoCamera
 import kotlinx.coroutines.flow.update
-import com.example.camerax86.processing.CustomProfile
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,9 +37,10 @@ fun SettingsSheet(
                     camera.update(settings.copy(stockProcessing = it))
                 }
                 if (!camera.stockProcessing) {
-                    ProfileRow(ProcessingProfiles, camera.profile) {
+                    ProfileRow(camera.profiles, camera.profile) {
                         camera.update(settings.copy(profileId = it.id))
                     }
+                    PresetActions(camera, onEditLook)
                 }
             }
             if (camera.canMirror) {
@@ -50,9 +49,6 @@ fun SettingsSheet(
                 }
             }
 
-            if (camera.profile.id == CustomProfile.id) {
-                TextButton(onClick = onEditLook) { Text("Edit custom look") }
-            }
             SwitchRow("Grid", settings.grid) { camera.update(settings.copy(grid = it)) }
             AccentRow(settings.accent) { camera.update(settings.copy(accent = it)) }
             TextButton(onClick = onOpenLogs) { Text("View logs") }

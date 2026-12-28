@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -19,6 +21,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,7 +96,15 @@ fun ProfileRow(profiles: List<ProcessingProfile>, selected: ProcessingProfile, o
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
         ) {
             profiles.forEach {
-                FilterChip(it.id == selected.id, onClick = { onSelect(it) }, label = { Text(it.label) })
+                key(it.id) {
+                    val isSelected = it.id == selected.id
+                    val place = remember { BringIntoViewRequester() }
+                    LaunchedEffect(isSelected) { if (isSelected) place.bringIntoView() }
+                    FilterChip(
+                        isSelected, onClick = { onSelect(it) }, label = { Text(it.label) },
+                        Modifier.bringIntoViewRequester(place)
+                    )
+                }
             }
         }
     }

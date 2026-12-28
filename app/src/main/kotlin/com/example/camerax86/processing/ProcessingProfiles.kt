@@ -18,5 +18,6 @@ val ProcessingProfiles = listOf(NoProfile, XLookProfile, WarmProfile, CustomProf
 // val ProcessingProfiles = listOf(NoProfile)
 
 /** [NoProfile] if the saved one is gone. */
-fun profileWithId(id: String) = ProcessingProfiles.find { it.id == id } ?: NoProfile
+fun profileWithId(id: String, profiles: List<ProcessingProfile> = ProcessingProfiles) =
+    profiles.find { it.id == id } ?: NoProfile
 
