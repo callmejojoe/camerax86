@@ -766,10 +766,22 @@ class VideoCamera(
             stopError = runCatching { ended.recorder.stop() }.exceptionOrNull()
             runCatching { ended.recorder.release() }
             runCatching { ended.gpu.disconnect() }
+            val tags = if (stopError != null) null else runCatching { videos.addTags(ended.file) }
+                .onSuccess { log(LogLevel.INFO, "Metadata", "Added the phone, app and date to the video") }
+                .onFailure { log(LogLevel.WARN, "Metadata", "Video saved without the phone's name: $it") }
+                .getOrNull()
             runCatching { ended.file.descriptor.close() }
             // Published before checking it, so it's safe even if the app is killed now.
             runCatching { videos.publish(uri) }.onFailure { log(LogLevel.ERROR, "Record", "Couldn't publish: $it") }
-            runCatching { videos.inspect(uri) }.onFailure { log(LogLevel.ERROR, "Record", "Unreadable video: $it") }
+            runCatching { videos.inspect(uri) }
+                .recoverCatching {
+                    if (tags == null) throw it
+                    // Unreadable videos get deleted, so first make sure that it isn't because of the tags.
+                    log(LogLevel.WARN, "Metadata", "Unreadable with tags, removing them: $it")
+                    videos.removeTags(uri, tags)
+                    videos.inspect(uri)
+                }
+                .onFailure { log(LogLevel.ERROR, "Record", "Unreadable video: $it") }
                 .getOrNull()
         }
         if (stopError != null) log(LogLevel.WARN, "Record", "Stopping reported: $stopError")

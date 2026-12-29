@@ -18,10 +18,18 @@ enum class FlashMode(val label: String, val cameraX: Int) {
     ON("On", ImageCapture.FLASH_MODE_ON)
 }
 
-enum class PhotoFormat(val mimeType: String) {
-    JPEG("image/jpeg"),
-    PNG("image/png"),
-    DNG("image/x-adobe-dng")
+enum class PhotoFormat(val mimeType: String, val extension: String) {
+    JPEG("image/jpeg", "jpg"),
+    PNG("image/png", "png"),
+    DNG("image/x-adobe-dng", "dng")
+}
+
+/** What CameraX aims for when it takes a photo. */
+enum class CapturePriority(val label: String, val cameraX: Int) {
+    /** Takes the photo right away and compresses it slightly more. */
+    FAST("Fast", ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY),
+    /** May wait for focus and exposure first. */
+    QUALITY("Best quality", ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
 }
 
 enum class ShutterTimer(val seconds: Int) { OFF(0), THREE(3), TEN(10) }
@@ -51,6 +59,7 @@ data class CameraSettings(
     /** Photo size per lens facing. No entry means the largest one. */
     val sizes: Map<Int, Size> = emptyMap(),
     val format: PhotoFormat = PhotoFormat.JPEG,
+    val capturePriority: CapturePriority = CapturePriority.FAST,
     val stockProcessing: Boolean = true,
     /** What the phone does by itself. */
     val noiseReduction: NoiseReduction = NoiseReduction.HIGH_QUALITY,
@@ -71,6 +80,7 @@ data class CameraSettings(
         facing = other.facing,
         sizes = other.sizes,
         format = other.format,
+        capturePriority = other.capturePriority,
         stockProcessing = other.stockProcessing,
         noiseReduction = other.noiseReduction
     )
@@ -116,6 +126,7 @@ class SettingsStore(context: Context) {
                     ?.let { facing to it }
             }.toMap(),
             format = enumPref("format", default.format),
+            capturePriority = enumPref("capture_priority", default.capturePriority),
             stockProcessing = prefs.getBoolean("stock", default.stockProcessing),
             noiseReduction = prefs.readNoiseReduction(default.noiseReduction),
             profileId = prefs.getString("profile", null) ?: default.profileId,
@@ -133,6 +144,7 @@ class SettingsStore(context: Context) {
         putInt("facing", s.facing)
         facings.forEach { putString("size_$it", s.sizes[it]?.toString()) }
         putString("format", s.format.name)
+        putString("capture_priority", s.capturePriority.name)
         putBoolean("stock", s.stockProcessing)
         putString("noise_reduction", s.noiseReduction.name)
         putString("profile", s.profileId)

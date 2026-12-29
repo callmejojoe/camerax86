@@ -10,6 +10,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.provider.MediaStore
 import android.util.Size
+import com.example.camerax86.camera.photoName
 import com.example.camerax86.settings.PhotoFormat
 import com.example.camerax86.video.VideoStore
 import java.io.IOException
@@ -28,12 +29,14 @@ class PhotoStore(context: Context) {
     private val resolver = context.contentResolver
 
     fun newPhotoValues(format: PhotoFormat) = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, "cam_${System.currentTimeMillis()}")
+        put(MediaStore.MediaColumns.DISPLAY_NAME, photoName(format, System.currentTimeMillis()))
         put(MediaStore.MediaColumns.MIME_TYPE, format.mimeType)
         put(MediaStore.MediaColumns.RELATIVE_PATH, FOLDER)
     }
 
-    fun saveBitmap(bitmap: Bitmap, format: PhotoFormat): Uri = write(format) { out ->
+    /** @param exif see [developedExif] */
+    fun saveBitmap(bitmap: Bitmap, format: PhotoFormat, exif: ByteArray?): Uri = write(format) { file ->
+        val out = if (exif == null) file else file.withExif(format, exif)
         val compress =
             if (format == PhotoFormat.PNG) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
         if (!bitmap.compress(compress, 95, out)) throw IOException("Couldn't encode $format")
@@ -94,6 +97,17 @@ class PhotoStore(context: Context) {
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         return if (bounds.outWidth > 0) Size(bounds.outWidth, bounds.outHeight) else null
     }
+
+    /** The most useful metadata that is really in the file, for the log. */
+    fun metadataOf(uri: Uri): String = resolver.openFileDescriptor(uri, "r")?.use { file ->
+        val exif = ExifInterface(file.fileDescriptor)
+        listOf(
+            ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL, ExifInterface.TAG_DATETIME_ORIGINAL,
+            ExifInterface.TAG_EXPOSURE_TIME, ExifInterface.TAG_F_NUMBER, ExifInterface.TAG_ISO_SPEED_RATINGS,
+            ExifInterface.TAG_FOCAL_LENGTH, ExifInterface.TAG_WHITE_BALANCE, ExifInterface.TAG_FLASH,
+            ExifInterface.TAG_ORIENTATION
+        ).joinToString { "$it=${exif.getAttribute(it) ?: "missing"}" }
+    } ?: "no file"
 
     private companion object {
         const val FOLDER = "DCIM/camerax86"

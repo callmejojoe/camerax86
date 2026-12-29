@@ -7,6 +7,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.os.Build
+import android.os.SystemClock
 import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
@@ -154,6 +155,9 @@ class PhotoCamera(private val context: Context) : CameraControls {
     @Volatile private var previewResult: CaptureResult? = null
     @Volatile private var lastFrame: CaptureResult? = null
     @Volatile private var stillResult: CaptureResult? = null
+    /** When the sensor started on the photo, and when the button was pressed for it. */
+    @Volatile private var exposedAt: Long? = null
+    private var pressedAt = 0L
 
     // What actually applies on the current lens, whatever the saved settings ask for.
 
@@ -164,8 +168,9 @@ class PhotoCamera(private val context: Context) : CameraControls {
     val stockProcessing get() = settings.stockProcessing || lens?.canTurnOffProcessing != true
     /** Null if the lens doesn't say what it can do. */
     val noiseReduction get() = settings.noiseReduction.closestIn(lens?.noiseReductions.orEmpty())
+    /** None for DNG, so that the viewfinder doesn't promise a look that the file won't have. */
     val profile
-        get() = if (stockProcessing) NoProfile else selectedProfile
+        get() = if (stockProcessing || format == PhotoFormat.DNG) NoProfile else selectedProfile
     /** The one picked for photo and video, each of which only uses it without stock processing. */
     val selectedProfile get() = profileWithId(settings.profileId, profiles)
     /** The built-in ones, then the user's own. */
@@ -288,6 +293,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
                 .also { Camera2Interop.Extender(it).setSessionCaptureCallback(previewWatcher(id)) }
                 .build()
             val capture = ImageCapture.Builder()
+                .setCaptureMode(settings.capturePriority.cameraX)
                 .setResolutionSelector(exactResolution(size))
                 .setFlashMode(flash.cameraX)
                 .setTargetRotation(deviceRotation)
@@ -630,10 +636,15 @@ class PhotoCamera(private val context: Context) : CameraControls {
         val useCase = imageCapture ?: return show("The camera isn't ready")
         saving = true
         stillResult = null
+        exposedAt = null
+        pressedAt = SystemClock.elapsedRealtime()
         capture.take(useCase, format, mirror = settings.mirrorSelfie && canMirror, chosen)
     }
 
     private fun onPhotoSaved(photo: SavedPhoto) {
+        log(LogLevel.INFO, "Capture", "${settings.capturePriority.label}: " +
+            "shutter lag ${exposedAt?.let { "${it - pressedAt} ms" } ?: "not reported"}, " +
+            "saved after ${SystemClock.elapsedRealtime() - pressedAt} ms")
         onPhotoDone()
         val still = stillResult
         when {
@@ -645,6 +656,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
         val expected = photoSize.takeIf { photo.mimeType != PhotoFormat.DNG.mimeType }
         photoThread.execute {
             val actual = runCatching { photos.sizeOf(photo.uri) }.getOrNull()
+            val metadata = runCatching { photos.metadataOf(photo.uri) }.getOrElse { "unreadable: $it" }
             main.execute {
                 val matches = expected == null || actual == null ||
                     maxOf(actual.width, actual.height) == maxOf(expected.width, expected.height) &&
@@ -653,6 +665,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
                     if (matches) LogLevel.INFO else LogLevel.WARN, "Capture",
                     "Saved ${photo.mimeType} $actual" + if (matches) "" else ", expected $expected"
                 )
+                log(LogLevel.INFO, "Metadata", metadata)
             }
         }
         gallery.refresh()
@@ -686,6 +699,15 @@ class PhotoCamera(private val context: Context) : CameraControls {
     }
 
     private val stillWatcher = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureStarted(
+            session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long
+        ) {
+            val intent = request.get(CaptureRequest.CONTROL_CAPTURE_INTENT)
+            if (intent == CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE && exposedAt == null) {
+                exposedAt = SystemClock.elapsedRealtime()
+            }
+        }
+
         override fun onCaptureCompleted(
             session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult
         ) {
@@ -746,7 +768,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
         AppLog.write(level, tag, text, lens?.cameraId, describeSettings())
 
     private fun describeSettings() = listOf(
-        "size=$photoSize", "format=$format", "flash=$flash", "timer=${settings.timer.seconds}s",
+        "size=$photoSize", "format=$format", "priority=${settings.capturePriority.label}", "flash=$flash", "timer=${settings.timer.seconds}s",
         "stock=$stockProcessing", "nr=$noiseReduction", "profile=${profile.id}", "zoom=%.2f".format(zoom),
         "exposure=${manualExposure ?: "auto"}",
         "mirror=${settings.mirrorSelfie && canMirror}", "wb=${whiteBalance.current}", "focus=${manualFocus.current}", "lock=${activeLock ?: "none"}"

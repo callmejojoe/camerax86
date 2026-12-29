@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.dp
 import com.example.camerax86.camera.NoiseReduction
 import com.example.camerax86.capabilities.LensCaps
 import com.example.camerax86.photo.PhotoCamera
+import com.example.camerax86.settings.CapturePriority
+import com.example.camerax86.settings.PhotoFormat
 import com.example.camerax86.video.VideoCamera
 import kotlinx.coroutines.flow.update
 
@@ -31,12 +33,14 @@ fun SettingsSheet(
             ChipRow("Format", camera.formats, camera.format, { it.name }) {
                 camera.update(settings.copy(format = it))
             }
-            
+            ChipRow("Capture", CapturePriority.entries, settings.capturePriority, { it.label }) {
+                camera.update(settings.copy(capturePriority = it))
+            }
             NoiseReductionRow(camera.lens, camera.noiseReduction) {
                 camera.update(settings.copy(noiseReduction = it))
             }
             if (camera.lens?.canTurnOffProcessing == true) {
-                ProcessingRows(camera, camera.stockProcessing, onEditLook) {
+                ProcessingRows(camera, camera.stockProcessing, onEditLook, camera.format != PhotoFormat.DNG) {
                     camera.update(settings.copy(stockProcessing = it))
                 }
             }
@@ -115,9 +119,12 @@ private fun NoiseReductionRow(lens: LensCaps?, selected: NoiseReduction?, onSele
 
 /** Each mode has its own [stock] switch, but the profile and the presets are the same. */
 @Composable
-private fun ProcessingRows(camera: PhotoCamera, stock: Boolean, onEditLook: () -> Unit, onStock: (Boolean) -> Unit) {
+private fun ProcessingRows(
+    camera: PhotoCamera, stock: Boolean, onEditLook: () -> Unit, usesProfile: Boolean = true, onStock: (Boolean) -> Unit
+) {
     SwitchRow("Stock processing", stock, onStock)
     if (stock) return
+    if (!usesProfile) return Text("Profiles don't change DNG files", style = MaterialTheme.typography.bodySmall)
     ProfileRow(camera.profiles, camera.selectedProfile) {
         camera.update(camera.settings.copy(profileId = it.id))
     }

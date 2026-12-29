@@ -6,14 +6,20 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.provider.MediaStore
+import com.example.camerax86.camera.videoName
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Locale
 import kotlinx.coroutines.flow.update
 
 /** A video being written. It stays invisible to other apps until it is published. */
-class VideoFile(val uri: Uri, val descriptor: ParcelFileDescriptor)
+class VideoFile(val uri: Uri, val descriptor: ParcelFileDescriptor, val createdAt: Long)
 
 /** What a saved file really contains, as opposed to what was asked for. */
 data class VideoInfo(
@@ -37,8 +43,9 @@ class VideoStore(private val context: Context) {
     private val resolver = context.contentResolver
 
     fun create(): VideoFile {
+        val now = System.currentTimeMillis()
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "cam_${System.currentTimeMillis()}.mp4")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, videoName(now))
             put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
             put(MediaStore.MediaColumns.RELATIVE_PATH, FOLDER)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
@@ -47,12 +54,34 @@ class VideoStore(private val context: Context) {
             ?: throw IOException("MediaStore refused the video")
         try {
             val descriptor = resolver.openFileDescriptor(uri, "rw") ?: throw IOException("Couldn't open $uri")
-            return VideoFile(uri, descriptor)
+            return VideoFile(uri, descriptor, now)
         } catch (e: Exception) {
             delete(uri)
             throw e
         }
     }
+
+    /** Adds what MediaRecorder leaves out, once it is done with the file. Returns the size, for [removeTags]. */
+    fun addTags(file: VideoFile): Int {
+        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        return taggerFor(file.descriptor).add(
+            mapOf(
+                VideoTag.MAKE to Build.MANUFACTURER,
+                VideoTag.MODEL to Build.MODEL,
+                VideoTag.SOFTWARE to "Camerax86 $version",
+                VideoTag.DATE to SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(file.createdAt)
+            )
+        )
+    }
+
+    fun removeTags(uri: Uri, size: Int) {
+        resolver.openFileDescriptor(uri, "rw")?.use { taggerFor(it).remove(size) }
+    }
+
+    /** The streams don't own the descriptor, so they need no closing. */
+    private fun taggerFor(file: ParcelFileDescriptor) = VideoTagger(
+        FileInputStream(file.fileDescriptor).channel, FileOutputStream(file.fileDescriptor).channel
+    )
 
     fun publish(uri: Uri) {
         val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }

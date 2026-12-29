@@ -5,6 +5,7 @@ import com.example.camerax86.camera.NoiseReduction
 import com.example.camerax86.camera.megapixelLabel
 import com.example.camerax86.camera.ratioLabel
 import com.example.camerax86.settings.CameraSettings
+import com.example.camerax86.settings.CapturePriority
 import com.example.camerax86.settings.FlashMode
 import com.example.camerax86.settings.PhotoFormat
 import com.example.camerax86.settings.ShutterTimer
@@ -48,6 +49,7 @@ class PhotoLabelsTest {
         assertEquals(false, base.copy(flash = FlashMode.ON, mirrorSelfie = true).needsRebind(base))
         assertEquals(true, base.copy(format = PhotoFormat.PNG).needsRebind(base))
         assertEquals(true, base.copy(stockProcessing = false).needsRebind(base))
+        assertEquals(true, base.copy(capturePriority = CapturePriority.QUALITY).needsRebind(base))
         val quiet = base.copy(noiseReduction = NoiseReduction.OFF, grid = true)
         assertEquals(true, quiet.needsRebind(base))
         assertEquals("going back after a failure", base.copy(grid = true), quiet.withCameraSetupOf(base))

@@ -9,7 +9,7 @@ An optimistic project to improve the camera experience on my humble Android phon
 A photo and video app that asks each lens what it can really do and only shows those controls.
 It's an early version (0.2.1), and the interface is still temporary.
 
-- **Photo**: JPEG, PNG or DNG at the lens's largest size, flash, timer, grid, mirrored selfies
+- **Photo**: JPEG, PNG or DNG at the lens's largest size, fast or best quality capture, flash, timer, grid, mirrored selfies
 - **Video**: 2K, 1080p and 720p at 30 fps, in H.264, HEVC, AV1 or MPEG-4, with adjustable bitrate, mirrored selfies and
   switching lenses while recording
 - **Both**: tap to focus, hold to lock, zoom, manual focus, ISO and shutter speed, white balance, noise reduction, accent colours,
@@ -25,7 +25,7 @@ You need the Android SDK (API 37) and a phone with Android 10 or newer.
 ```
 
 The offline build works once Gradle has downloaded everything. If it can't find the SDK, set
-`ANDROID_HOME`. Photos and videos are saved in `DCIM/camerax86`.
+`ANDROID_HOME`. Photos and videos are saved in `DCIM/camerax86`, as `IMG86-<date>_<time>` and `VID86-<date>_<time>`.
 
 ## Structure
 
