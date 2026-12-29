@@ -12,7 +12,7 @@ It's an early version (0.2.1), and the interface is still temporary.
 - **Photo**: JPEG, PNG or DNG at the lens's largest size, fast or best quality capture, flash, timer, grid, mirrored selfies
 - **Video**: 2K, 1080p and 720p at 30 fps, in H.264, HEVC, AV1 or MPEG-4, with adjustable bitrate, mirrored selfies and
   switching lenses while recording
-- **Both**: tap to focus, hold to lock, zoom, manual focus, ISO and shutter speed, white balance, noise reduction, accent colours,
+- **Both**: tap to focus, hold to lock, zoom, manual focus, brightness, exposure lock, ISO and shutter speed, white balance, noise reduction, accent colours,
   in-app logs
 - **Default camera**: opens from camera shortcuts and on top of the lock screen, where it only shows the photos just taken
 

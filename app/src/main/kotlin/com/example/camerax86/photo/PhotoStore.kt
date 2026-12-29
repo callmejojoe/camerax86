@@ -61,7 +61,8 @@ class PhotoStore(context: Context) {
             ?: throw IOException("MediaStore refused the photo")
         try {
             val out = resolver.openOutputStream(uri) ?: throw IOException("Couldn't open $uri")
-            out.use(block)
+            // PNGs come in many tiny pieces, and each write to shared storage is slow.
+            out.buffered(1 shl 16).use(block)
             val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
             resolver.update(uri, done, null, null)
         } catch (e: Throwable) {

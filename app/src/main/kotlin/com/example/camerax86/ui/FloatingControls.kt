@@ -145,14 +145,23 @@ fun FloatingControls(camera: CameraControls, modifier: Modifier = Modifier) {
                     onHold = { toggle(Panel.FOCUS) },
                     onDoubleTap = focus::lock
                 )
-                if (lens != null && (lens.hasExposureCompensation || camera.isoRange != null)) PictureButton(
-                    R.drawable.ic_exposure, "Exposure", if (manual) "M" else "AUTO", active = manual,
-                    tapLabel = "Automatic exposure", holdLabel = "ISO and shutter speed",
+                val auto = camera.autoExposure
+                if (lens != null && (auto.isAvailable || camera.isoRange != null)) PictureButton(
+                    R.drawable.ic_exposure, "Exposure",
+                    when {
+                        manual -> "M"
+                        auto.locked -> "LOCK"
+                        auto.brightness != 0 -> auto.label
+                        else -> "AUTO"
+                    },
+                    active = manual || !auto.isAutomatic,
+                    tapLabel = "Automatic exposure", holdLabel = "Brightness, ISO and shutter speed",
                     onTap = {
                         camera.resetExposure()
                         if (panel == Panel.EXPOSURE) panel = null
                     },
-                    onHold = { toggle(Panel.EXPOSURE) }
+                    onHold = { toggle(Panel.EXPOSURE) },
+                    onDoubleTap = camera::lockExposure
                 )
             }
         }
@@ -349,7 +358,10 @@ private fun FocusPanel(focus: FocusControl, onDone: () -> Unit) {
     }
 }
 
-/** Shows what automatic exposure picks until one of the sliders is moved, which fixes both. */
+/**
+ * Brightness is for automatic exposure. ISO and shutter show what that picks until one of them is
+ * moved, which fixes both.
+ */
 @Composable
 private fun ExposurePanel(camera: CameraControls, onDone: () -> Unit) {
     val isos = camera.isoRange
@@ -365,8 +377,17 @@ private fun ExposurePanel(camera: CameraControls, onDone: () -> Unit) {
         Modifier.fillMaxWidth().padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        val auto = camera.autoExposure
+        val brightness = auto.range
+        if (brightness != null) SliderRow(
+            "Brightness", auto.label, auto.brightness.toFloat(), brightness.first.toFloat()..brightness.last.toFloat()
+        ) {
+            camera.changeBrightness(it.roundToInt())
+        }
         if (isos == null || shutters == null) {
-            Text("ISO and shutter can't be set here", color = Color.White, fontSize = 13.sp, style = OnPicture)
+            if (brightness == null) {
+                Text("ISO and shutter can't be set here", color = Color.White, fontSize = 13.sp, style = OnPicture)
+            }
         } else {
             val current = camera.manualExposure ?: metered ?: ManualExposure(isos.first, shutters.last)
             val iso = current.iso.coerceIn(isos)
@@ -394,7 +415,7 @@ private fun SliderRow(
     onChange: (Float) -> Unit
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(name, Modifier.width(52.dp), Color.White, fontSize = 12.sp, style = OnPicture)
+        Text(name, Modifier.width(68.dp), Color.White, fontSize = 12.sp, style = OnPicture)
         Slider(
             position, onChange,
             Modifier.weight(1f).heightIn(max = 40.dp).semantics { contentDescription = name },

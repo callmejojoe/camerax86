@@ -18,7 +18,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 class VideoFocus(
     private val scope: CoroutineScope,
     private val session: VideoSession,
-    private val hasManualExposure: () -> Boolean,
+    /** By something else, so there is no need to wait for it. */
+    private val exposureHeld: () -> Boolean,
     private val log: CameraLog
 ) {
     /** "AE/AF LOCK" or similar while locked, otherwise null. */
@@ -67,7 +68,7 @@ class VideoFocus(
         val focused = !lens.canFocus || result.get(CaptureResult.CONTROL_AF_STATE) in setOf(
             CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED, CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
         )
-        val exposed = hasManualExposure() || result.get(CaptureResult.CONTROL_AE_STATE) in setOf(
+        val exposed = exposureHeld() || result.get(CaptureResult.CONTROL_AE_STATE) in setOf(
             null, CameraMetadata.CONTROL_AE_STATE_CONVERGED, CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED
         )
         return focused && exposed

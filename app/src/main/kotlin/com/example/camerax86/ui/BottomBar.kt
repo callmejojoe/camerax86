@@ -126,7 +126,7 @@ fun BottomRow(
         }
         Shutter(
             mode.captureColor,
-            saving = !camera.canTakePhoto || video.state == RecordState.STARTING || video.state == RecordState.SAVING,
+            saving = !camera.acceptsPress || video.state == RecordState.STARTING || video.state == RecordState.SAVING,
             stop = video.state == RecordState.RECORDING || video.state == RecordState.PAUSED,
             onCapture
         )

@@ -9,6 +9,7 @@ import android.os.Build
 import android.util.Size
 import android.view.Surface
 import androidx.camera.core.CameraSelector
+import com.example.camerax86.camera.AutoExposureControl
 import com.example.camerax86.camera.FocusControl
 import com.example.camerax86.camera.ManualExposure
 import com.example.camerax86.camera.NoiseReduction
@@ -24,12 +25,14 @@ class RequestControls(
     val exposure: ManualExposure?,
     /** Where focus and exposure are measured, 0..1 in the upright viewfinder. Null for automatic. */
     val focusPoint: Pair<Float, Float>?,
+    /** On that point. */
     val exposureLocked: Boolean,
     val torch: Boolean,
     val stabilisation: Stabilisation,
     val stockProcessing: Boolean,
     /** Null to leave it to the camera. */
     val noiseReduction: NoiseReduction?,
+    val autoExposure: AutoExposureControl,
     val whiteBalance: WhiteBalanceControl,
     val manualFocus: FocusControl
 )
@@ -59,12 +62,10 @@ fun buildVideoRequest(
         request.set(CaptureRequest.SENSOR_EXPOSURE_TIME, it.shutter)
         request.set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / (fps?.upper ?: 30))
     }
-    if (lens.hasExposureCompensation) request.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, 0)
-    if (lens.canLockExposure) request.set(CaptureRequest.CONTROL_AE_LOCK, controls.exposureLocked)
-
     val options = object : RequestOptions {
         override fun <T : Any> set(key: CaptureRequest.Key<T>, value: T) = request.set(key, value)
     }
+    controls.autoExposure.addTo(options, alsoLocked = controls.exposureLocked)
     controls.whiteBalance.addTo(options)
 
     if (caps.hasZoomRatio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

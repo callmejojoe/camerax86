@@ -37,6 +37,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
+import com.example.camerax86.camera.AutoExposureControl
 import com.example.camerax86.camera.CameraControls
 import com.example.camerax86.camera.Focus
 import com.example.camerax86.camera.FocusControl
@@ -104,12 +105,16 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
     private val shots = ShotQueue()
     /** The camera is busy with a photo, or with finding out if it can do RAW. Don't set it up again. */
     val capturing get() = shots.capturing || testingRaw
-    val canTakePhoto get() = shots.canStart && !testingRaw
-    /** Photos are being developed or stored, which doesn't need the camera. */
-    val processing get() = shots.unsaved > if (shots.capturing) 1 else 0
+    /** False if pressing the shutter would do nothing. */
+    val acceptsPress get() = shots.acceptsPress && !testingRaw
+    /** Photos are being taken, developed or stored. */
+    val processing get() = shots.unsaved > 0
     override var message by mutableStateOf<UserMessage?>(null)
         private set
 
+    override val autoExposure: AutoExposureControl = AutoExposureControl(
+        MainScope(), { lens }, { lastFrame }, ::applyManualControls, ::show, ::log
+    )
     override val whiteBalance: WhiteBalanceControl = WhiteBalanceControl(
         MainScope(), { lens }, { lastFrame }, ::applyManualControls, ::show, ::log
     )
@@ -213,7 +218,10 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
             }
 
             override fun onResume(owner: LifecycleOwner) = gallery.refresh()
-            override fun onStop(owner: LifecycleOwner) = rotationListener.disable()
+            override fun onStop(owner: LifecycleOwner) {
+                rotationListener.disable()
+                shots.forget()
+            }
             override fun onDestroy(owner: LifecycleOwner) = previewEffect.release()
         })
         val future = ProcessCameraProvider.getInstance(context)
@@ -245,6 +253,7 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
     suspend fun release() {
         if (!released) {
             released = true
+            shots.forget()
             bindId++ // frames still on their way no longer count
             cameraState?.removeObserver(stateObserver)
             cameraState = null
@@ -290,9 +299,11 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         if (lens.facing != this.lens?.facing) {
             zoom = 1f
             manualExposure = null
+            autoExposure.reset()
             whiteBalance.reset()
             manualFocus.reset()
         }
+        autoExposure.renewLock()
         whiteBalance.renewLock()
         this.lens = lens
         activeLock = null
@@ -356,7 +367,9 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
     private fun restoreControls(camera: Camera) {
         camera.cameraInfo.zoomState.value?.let { zoomRange = it.minZoomRatio..it.maxZoomRatio }
         if (zoom != 1f) changeZoom(zoom)
-        if (manualExposure != null || whiteBalance.current != WhiteBalance.Auto || manualFocus.current != Focus.Auto) {
+        if (manualExposure != null || !autoExposure.isAutomatic || whiteBalance.current != WhiteBalance.Auto ||
+            manualFocus.current != Focus.Auto
+        ) {
             applyManualControls()
         }
     }
@@ -426,7 +439,11 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
 
     private fun onCaptured() {
         shots.captured()
-        if (!rebindAfterPhoto) return
+        if (!rebindAfterPhoto) {
+            if (shots.next()) takePhoto()
+            return
+        }
+        shots.forget()
         rebindAfterPhoto = false
         bind()
     }
@@ -543,15 +560,24 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         val shutters = shutterRange ?: return
         if (camera == null) return
         manualExposure = ManualExposure(exposure.iso.coerceIn(isos), exposure.shutter.coerceIn(shutters))
+        autoExposure.reset()
         applyManualControls()
+    }
+
+    override fun changeBrightness(steps: Int) {
+        manualExposure = null
+        autoExposure.changeBrightness(steps)
+    }
+
+    override fun lockExposure() {
+        if (manualExposure == null) autoExposure.lock() // otherwise it doesn't move anyway
     }
 
     override fun resetExposure() {
         log(LogLevel.INFO, "Exposure", "Back to automatic")
         manualExposure = null
+        autoExposure.reset()
         applyManualControls()
-        if (lens?.hasExposureCompensation == true) camera?.cameraControl?.setExposureCompensationIndex(0)
-            ?.onFailure { fail("Exposure didn't change", it) }
         if (activeLock != null) unlock()
     }
 
@@ -578,12 +604,14 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
             }
         }
         // Automatic is what CameraX does by itself.
+        if (exposure == null && !autoExposure.isAutomatic) autoExposure.addTo(request)
         if (whiteBalance.current != WhiteBalance.Auto) whiteBalance.addTo(request)
         manualFocus.addTo(request)
         // Replaces everything that was set before.
         control.setCaptureRequestOptions(options.build()).onFailure {
             fail("Exposure, focus or white balance didn't change", it)
             manualExposure = null
+            autoExposure.reset()
             whiteBalance.reset()
             manualFocus.reset()
         }
@@ -595,17 +623,23 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
 
     private fun startFocus(x: Float, y: Float, lock: Boolean): Boolean {
         val camera = camera ?: return false
-        val lens = manualFocus.forTaps(lens ?: return false)
+        val lens = autoExposure.forTaps(manualFocus.forTaps(lens ?: return false))
         val view = previewView ?: return false
         val label = lens.lockLabel
         if (lock && label == null) {
-            show("This lens can't lock focus or exposure")
+            show(if (autoExposure.locked) "Exposure is locked" else "This lens can't lock focus or exposure")
             return false
         }
         val targets = (if (lens.canFocus) FocusMeteringAction.FLAG_AF else 0) or
             (if (lens.canMeterExposure) FocusMeteringAction.FLAG_AE else 0)
         if (targets == 0) {
-            show(if (manualFocus.current == Focus.Auto) "This lens has fixed focus" else "Focus is held")
+            show(
+                when {
+                    autoExposure.locked -> "Exposure is locked"
+                    manualFocus.current == Focus.Auto -> "This lens has fixed focus"
+                    else -> "Focus is held"
+                }
+            )
             return false
         }
         val action = FocusMeteringAction.Builder(view.meteringPointFactory.createPoint(x, y), targets)
@@ -647,8 +681,9 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
 
     // Capture
 
+    /** If the camera is still busy with the last one, this follows as soon as it is free. */
     fun takePhoto() {
-        if (!canTakePhoto) return
+        if (testingRaw || !shots.press()) return
         val chosen = ProcessingProfile(profile.id, profile.label, look)
         val useCase = imageCapture ?: return show("The camera isn't ready")
         val new = Shot(format, photoSize, settings.capturePriority.label, lens?.cameraId, describeSettings())
@@ -789,7 +824,7 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
     private fun describeSettings() = listOf(
         "size=$photoSize", "format=$format", "priority=${settings.capturePriority.label}", "flash=$flash", "timer=${settings.timer.seconds}s",
         "stock=$stockProcessing", "nr=$noiseReduction", "profile=${profile.id}", "zoom=%.2f".format(zoom),
-        "exposure=${manualExposure ?: "auto"}",
+        "exposure=${manualExposure ?: autoExposure}",
         "mirror=${settings.mirrorSelfie && canMirror}", "wb=${whiteBalance.current}", "focus=${manualFocus.current}", "lock=${activeLock ?: "none"}"
     ).joinToString(" ")
 }

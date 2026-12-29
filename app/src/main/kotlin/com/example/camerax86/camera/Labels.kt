@@ -39,6 +39,9 @@ fun clockLabel(seconds: Long): String {
 
 fun mbpsLabel(bitsPerSecond: Int) = "${(bitsPerSecond / 1_000_000.0).roundToInt()} Mbps"
 
+/** "+0.7", "-2.0" or "0", in EV: each one is twice as bright as the one before. */
+fun brightnessLabel(steps: Int, step: Float): String = if (steps == 0) "0" else "%+.1f".format(steps * step)
+
 /** "1/125", or "0.5s" for long exposures. */
 fun shutterLabel(nanos: Long): String =
     if (nanos >= 300_000_000) "%.1fs".format(nanos / 1e9) else "1/${(1e9 / nanos).roundToInt()}"

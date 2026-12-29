@@ -109,7 +109,7 @@ fun CameraScreen(
                 video.toggleRecording()
             }
             countdownJob != null -> cancelCountdown()
-            !camera.canTakePhoto -> Unit
+            !camera.acceptsPress -> Unit
             settings.timer == ShutterTimer.OFF -> capture()
             else -> countdownJob = scope.launch {
                 for (second in settings.timer.seconds downTo 1) {

@@ -33,6 +33,7 @@ interface CameraControls {
     val manualExposure: ManualExposure?
     /** "AE/AF LOCK" or similar while locked, otherwise null. */
     val activeLock: String?
+    val autoExposure: AutoExposureControl
     val whiteBalance: WhiteBalanceControl
     val manualFocus: FocusControl
     val message: UserMessage?
@@ -42,7 +43,10 @@ interface CameraControls {
     /** What automatic exposure uses right now, or null if unknown. */
     fun meteredExposure(): ManualExposure?
     fun changeManualExposure(exposure: ManualExposure)
-    /** Exposure compensation, ISO and shutter all back to automatic. */
+    /** Of automatic exposure, so this also goes back to that. See [AutoExposureControl.brightness]. */
+    fun changeBrightness(steps: Int)
+    fun lockExposure()
+    /** Brightness, lock, ISO and shutter all back to automatic. */
     fun resetExposure()
     /** Also releases a lock on the picture. */
     fun resetFocus()

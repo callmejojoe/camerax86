@@ -32,6 +32,8 @@ data class LensCaps(
     val sensorRatio: Float,
     val flashModes: List<FlashMode>,
     val evRange: Range<Int>,
+    /** How much one step of [evRange] is. */
+    val evStep: Float,
     /** Null, like [shutterRange], unless the lens lets apps set the exposure themselves. */
     val isoRange: IntRange?,
     /** In nanoseconds. */
@@ -42,7 +44,10 @@ data class LensCaps(
     /** False if its distances are only numbers, not real ones. */
     val focusInMetres: Boolean,
     val canMeterExposure: Boolean,
+    /** On a spot in the picture. */
     val canLockExposure: Boolean,
+    /** As it is, wherever that was measured. */
+    val hasExposureLock: Boolean,
     val canLockWhiteBalance: Boolean,
     /** Null unless the lens lets apps set white balance themselves. */
     val whiteBalanceModel: WhiteBalanceModel?,
@@ -142,6 +147,7 @@ fun readLensCaps(info: CameraInfo): LensCaps {
         sensorRatio = sensor?.let { it.width().toFloat() / it.height() } ?: (4f / 3f),
         flashModes = flashModes,
         evRange = evRange,
+        evStep = evStep,
         isoRange = if (manual) isos.lower..isos.upper else null,
         shutterRange = if (manual) shutters.lower..shutters.upper else null,
         canFocus = afRegions > 0 && CameraMetadata.CONTROL_AF_MODE_AUTO in af,
@@ -150,6 +156,7 @@ fun readLensCaps(info: CameraInfo): LensCaps {
             calibration == CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED,
         canMeterExposure = aeRegions > 0,
         canLockExposure = aeRegions > 0 && aeLock,
+        hasExposureLock = aeLock,
         canLockWhiteBalance = awbLock,
         whiteBalanceModel = if (manualColours) measured ?: WhiteBalanceModel.Typical else null,
         lights = Light.entries.filter { it.mode in awb },

@@ -39,4 +39,43 @@ class ShotQueueTest {
         assertTrue(shots.capturing)
         assertFalse(shots.canStart)
     }
+
+    @Test
+    fun aPressWhileTheCameraIsBusyIsTakenLater() {
+        assertTrue(shots.press())
+        shots.start()
+        assertFalse("remembered", shots.press())
+        assertFalse("still busy", shots.next())
+        shots.captured()
+        shots.done()
+        assertTrue(shots.next())
+        shots.start()
+        shots.captured()
+        assertFalse("only once", shots.next())
+    }
+
+    @Test
+    fun remembersNoMoreThanFit() {
+        shots.start()
+        shots.press()
+        assertFalse(shots.acceptsPress)
+        shots.press()
+        shots.captured()
+        assertTrue(shots.next())
+        shots.start()
+        shots.captured()
+        shots.done()
+        shots.done()
+        assertFalse("the last press was too many", shots.next())
+    }
+
+    @Test
+    fun forgetsPresses() {
+        shots.start()
+        shots.press()
+        shots.forget()
+        shots.captured()
+        assertFalse(shots.next())
+        assertEquals("but not photos", 1, shots.unsaved)
+    }
 }
