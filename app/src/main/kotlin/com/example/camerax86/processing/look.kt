@@ -51,23 +51,31 @@ enum class LookProperty(
  * What our processing does to a picture. Whatever isn't given stays neutral. Can't be changed.
  *
  * @param lite trades a little precision in every property for speed, see [LookShader]
+ * @param lut comes after everything else. It is chosen separately, so it isn't saved with presets.
  */
-class Look private constructor(private val changed: Map<LookProperty, Float>, val lite: Boolean) {
-    constructor(vararg values: Pair<LookProperty, Float>) : this(clean(values.toMap()), false)
+class Look private constructor(
+    private val changed: Map<LookProperty, Float>, val lite: Boolean, val lut: Lut?
+) {
+    constructor(vararg values: Pair<LookProperty, Float>) : this(clean(values.toMap()), false, null)
 
     operator fun get(property: LookProperty): Float = changed[property] ?: property.neutral
 
-    fun with(property: LookProperty, value: Float) = Look(clean(changed + (property to value)), lite)
+    fun with(property: LookProperty, value: Float) = Look(clean(changed + (property to value)), lite, lut)
 
-    fun lite(lite: Boolean = true) = Look(changed, lite)
+    fun lite(lite: Boolean = true) = Look(changed, lite, lut)
 
+    fun withLut(lut: Lut?) = Look(changed, lite, lut)
+
+    /** True if nothing but the [lut] changes the picture. */
+    val isOnlyLut get() = changed.keys.all { it == LookProperty.SHARPNESS_RADIUS }
     /** True if it leaves every picture as it is. */
-    val isNeutral get() = changed.keys.all { it == LookProperty.SHARPNESS_RADIUS }
+    val isNeutral get() = lut == null && isOnlyLut
 
-    override fun equals(other: Any?) = other is Look && other.changed == changed && other.lite == lite
-    override fun hashCode() = changed.hashCode() * 31 + lite.hashCode()
+    override fun equals(other: Any?) =
+        other is Look && other.changed == changed && other.lite == lite && other.lut == lut
+    override fun hashCode() = (changed.hashCode() * 31 + lite.hashCode()) * 31 + lut.hashCode()
     override fun toString() = changed.entries.joinToString(
-        prefix = if (lite) "Look(lite, " else "Look(", postfix = ")"
+        prefix = if (lite) "Look(lite, " else "Look(", postfix = if (lut == null) ")" else ", LUT $lut)"
     ) { "${it.key.key}=${it.value}" }
 
     private companion object {

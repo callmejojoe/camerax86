@@ -17,3 +17,4 @@ local.properties
 #random files
 task*.txt
 docs/
+*.cube

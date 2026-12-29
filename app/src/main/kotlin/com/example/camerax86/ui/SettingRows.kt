@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.camerax86.camera.mbpsLabel
+import com.example.camerax86.processing.Lut
 import com.example.camerax86.processing.ProcessingProfile
 import com.example.camerax86.settings.AccentColor
 import kotlin.math.abs
@@ -86,22 +87,33 @@ fun AccentRow(selected: AccentColor, onSelect: (AccentColor) -> Unit) {
     }
 }
 
-/** Scrolls sideways, because there can be more profiles than fit. */
 @Composable
-fun ProfileRow(profiles: List<ProcessingProfile>, selected: ProcessingProfile, onSelect: (ProcessingProfile) -> Unit) {
+fun ProfileRow(profiles: List<ProcessingProfile>, selected: ProcessingProfile, onSelect: (ProcessingProfile) -> Unit) =
+    LongChipRow("Profile", profiles, selected.id, { it.id }, { it.label }, onSelect)
+
+/** Null stands for none. */
+@Composable
+fun LutRow(luts: List<Lut>, selected: Lut?, onSelect: (Lut?) -> Unit) =
+    LongChipRow("LUT", listOf(null) + luts, selected?.id.orEmpty(), { it?.id.orEmpty() }, { it?.name ?: "None" }, onSelect)
+
+/** Scrolls sideways, because there can be more than fit. */
+@Composable
+private fun <T> LongChipRow(
+    name: String, options: List<T>, selectedId: String, idOf: (T) -> String, labelOf: (T) -> String, onSelect: (T) -> Unit
+) {
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Profile", Modifier.padding(end = 16.dp))
+        Text(name, Modifier.padding(end = 16.dp))
         Row(
             Modifier.weight(1f).horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
         ) {
-            profiles.forEach {
-                key(it.id) {
-                    val isSelected = it.id == selected.id
+            options.forEach {
+                key(idOf(it)) {
+                    val isSelected = idOf(it) == selectedId
                     val place = remember { BringIntoViewRequester() }
                     LaunchedEffect(isSelected) { if (isSelected) place.bringIntoView() }
                     FilterChip(
-                        isSelected, onClick = { onSelect(it) }, label = { Text(it.label) },
+                        isSelected, onClick = { onSelect(it) }, label = { Text(labelOf(it)) },
                         Modifier.bringIntoViewRequester(place)
                     )
                 }

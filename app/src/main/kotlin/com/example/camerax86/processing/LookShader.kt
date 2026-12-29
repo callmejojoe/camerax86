@@ -2,6 +2,7 @@ package com.example.camerax86.processing
 
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
 /** Where a pixel lies in the drawn area, 0 to 1, and in the texture. */
@@ -98,6 +99,25 @@ vec3 applyLook(vec3 color) {
     return color;
 }"""
 
+/** The slices of a table lie side by side, one for each step of blue. */
+private const val TABLE_STEPS = LUT_STEPS
+
+/** A picture's colour in a table of new ones, blending between the steps. */
+private const val LOOK_UP = """
+uniform sampler2D table;
+vec3 lookUp(vec3 color) {
+    color = clamp(color, 0.0, 1.0) * ($TABLE_STEPS.0 - 1.0);
+    float slice = min(floor(color.b), $TABLE_STEPS.0 - 2.0);
+    vec2 at = vec2((color.r + 0.5) / $TABLE_STEPS.0 + slice, color.g + 0.5) / $TABLE_STEPS.0;
+    vec3 low = texture2D(table, at).rgb;
+    vec3 high = texture2D(table, at + vec2(1.0 / $TABLE_STEPS.0, 0.0)).rgb;
+    return mix(low, high, color.b - slice);
+}"""
+
+/** What comes after the look: a LUT, or nothing. */
+private const val WITH_LUT = "$LOOK_UP\nvec3 finish(vec3 color) { return lookUp(color); }"
+private const val WITHOUT_LUT = "\nvec3 finish(vec3 color) { return color; }"
+
 private const val FRAGMENT_SHADER = """
 uniform sampler2D surroundings;
 uniform mat4 around; // from the drawn area to the surroundings
@@ -122,7 +142,7 @@ void main() {
         // Gentle at strong edges, which would get halos, and at both ends, which would clip.
         extra += detail.x * difference / (1.0 + 4.0 * abs(difference)) * 4.0 * light * (1.0 - light);
     }
-    gl_FragColor = vec4(applyLook(max(color + extra, 0.0)), 1.0);
+    gl_FragColor = vec4(finish(applyLook(max(color + extra, 0.0))), 1.0);
 }"""
 
 /** For a neutral look: the same result without the work, which keeps the phone cooler. */
@@ -142,21 +162,17 @@ void main() {
     gl_FragColor = vec4(vec3(sum / 16.0), 1.0);
 }"""
 
-/** The slices of the table lie side by side, one for each step of blue. */
-private const val TABLE_STEPS = 32
-
-/** The whole [LOOK] for every step of red, green and blue, so that it only has to be looked up. */
+/** The whole [LOOK] and the LUT for every step of red, green and blue, so that it only has to be looked up. */
 private const val TABLE_SHADER = """
 void main() {
     vec2 pixel = floor(place * vec2($TABLE_STEPS.0 * $TABLE_STEPS.0, $TABLE_STEPS.0));
     float slice = floor(pixel.x / $TABLE_STEPS.0);
     vec3 color = vec3(pixel.x - slice * $TABLE_STEPS.0, pixel.y, slice) / ($TABLE_STEPS.0 - 1.0);
-    gl_FragColor = vec4(applyLook(color), 1.0);
+    gl_FragColor = vec4(finish(applyLook(color)), 1.0);
 }"""
 
 /** What [FRAGMENT_SHADER] does, with a table for the colours and half the neighbours for sharpness. */
 private const val LITE_SHADER = """
-uniform sampler2D table;
 uniform sampler2D surroundings;
 uniform mat4 around;
 uniform vec2 across;
@@ -164,15 +180,6 @@ uniform vec2 down;
 uniform vec2 detail;
 
 float lightAt(vec2 offset) { return luma(texture2D(picture, texel + offset).rgb); }
-
-vec3 lookUp(vec3 color) {
-    color = clamp(color, 0.0, 1.0) * ($TABLE_STEPS.0 - 1.0);
-    float slice = min(floor(color.b), $TABLE_STEPS.0 - 2.0);
-    vec2 at = vec2((color.r + 0.5) / $TABLE_STEPS.0 + slice, color.g + 0.5) / $TABLE_STEPS.0;
-    vec3 low = texture2D(table, at).rgb;
-    vec3 high = texture2D(table, at + vec2(1.0 / $TABLE_STEPS.0, 0.0)).rgb;
-    return mix(low, high, color.b - slice);
-}
 
 void main() {
     vec3 color = texture2D(picture, texel).rgb;
@@ -218,25 +225,31 @@ const val SHARPNESS_REACH = 4
  * and stays with it. If [needsSurroundings], call [readSurroundings] before [draw].
  *
  * A lite look takes its colours from a table, which makes the number of colour properties irrelevant,
- * and is a little coarser about sharpness and clarity.
+ * and is a little coarser about sharpness and clarity. A LUT is a table to begin with, so on its own it
+ * loses nothing that way.
  *
  * @param target GL_TEXTURE_EXTERNAL_OES for frames straight from the camera, or GL_TEXTURE_2D
  */
 class LookShader(private val target: Int) {
     private val picture = if (target == GLES11Ext.GL_TEXTURE_EXTERNAL_OES) CAMERA_PICTURE else PLAIN_PICTURE
-    private val main = GlProgram(VERTEX_SHADER, picture + COMMON + LOOK + FRAGMENT_SHADER)
+    private val main = GlProgram(VERTEX_SHADER, picture + COMMON + LOOK + WITHOUT_LUT + FRAGMENT_SHADER)
     private val copy by lazy { GlProgram(VERTEX_SHADER, picture + COMMON + COPY_SHADER) }
     private val shrink by lazy { GlProgram(VERTEX_SHADER, picture + COMMON + SHRINK_SHADER) }
     private val blur by lazy { GlProgram(VERTEX_SHADER, PLAIN_PICTURE + COMMON + blurShader(12, "40.0")) }
     private val liteBlur by lazy { GlProgram(VERTEX_SHADER, PLAIN_PICTURE + COMMON + blurShader(6, "10.0")) }
-    private val liteMain by lazy { GlProgram(VERTEX_SHADER, picture + COMMON + LITE_SHADER) }
-    private val tableMaker by lazy { GlProgram(VERTEX_SHADER, PLAIN_PICTURE + COMMON + LOOK + TABLE_SHADER) }
+    private val liteMain by lazy { GlProgram(VERTEX_SHADER, picture + COMMON + LOOK_UP + LITE_SHADER) }
+    private val lutMain by lazy { GlProgram(VERTEX_SHADER, picture + COMMON + LOOK + WITH_LUT + FRAGMENT_SHADER) }
+    private val tableMaker by lazy { GlProgram(VERTEX_SHADER, PLAIN_PICTURE + COMMON + LOOK + WITHOUT_LUT + TABLE_SHADER) }
+    private val lutTableMaker by lazy { GlProgram(VERTEX_SHADER, PLAIN_PICTURE + COMMON + LOOK + WITH_LUT + TABLE_SHADER) }
     private val table by lazy { GlCanvas(TABLE_STEPS * TABLE_STEPS, TABLE_STEPS) }
 
     private var surroundings: Canvases? = null
     private var shownLook: Look? = null
     /** The one in the [table]. */
     private var tableLook: Look? = null
+    private val lutTexture by lazy { createTexture(GLES20.GL_TEXTURE_2D) }
+    /** The one in the [lutTexture]. */
+    private var shownLut: Lut? = null
 
     /** Two, because OpenGL can't draw into the texture it is reading. */
     private class Canvases(val width: Int, val height: Int) {
@@ -301,8 +314,10 @@ class LookShader(private val target: Int) {
             copy.drawInto(framebuffer, width, height)
             return checkGl("copy")
         }
-        if (look.lite && look != tableLook) fillTable(look)
-        val main = if (look.lite) liteMain else main
+        val fromTable = look.lite || look.isOnlyLut
+        if (fromTable && look != tableLook) fillTable(look)
+        val lut = look.lut
+        val main = if (fromTable) liteMain else if (lut != null) lutMain else main
         main.use()
         if (look != shownLook) {
             look.uniforms().forEach { (name, values) -> main.set(name, *values) }
@@ -310,11 +325,7 @@ class LookShader(private val target: Int) {
             main.setTextureUnit("table", 2)
             shownLook = look
         }
-        if (look.lite) {
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, table.texture)
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        }
+        if (fromTable) bindTable(table.texture) else if (lut != null) bindTable(textureOf(lut))
         val radius = look[LookProperty.SHARPNESS_RADIUS] * scale
         main.set("transform", *matrix)
         main.set("around", *around)
@@ -331,11 +342,36 @@ class LookShader(private val target: Int) {
     }
 
     private fun fillTable(look: Look) {
-        tableMaker.use()
-        tableMaker.set("transform", *UNCHANGED)
-        look.uniforms().forEach { (name, values) -> tableMaker.set(name, *values) }
-        tableMaker.drawInto(table.framebuffer, TABLE_STEPS * TABLE_STEPS, TABLE_STEPS)
+        val lut = look.lut
+        val maker = if (lut == null) tableMaker else lutTableMaker
+        maker.use()
+        maker.set("transform", *UNCHANGED)
+        look.uniforms().forEach { (name, values) -> maker.set(name, *values) }
+        if (lut != null) {
+            maker.setTextureUnit("table", 2)
+            bindTable(textureOf(lut))
+        }
+        maker.drawInto(table.framebuffer, TABLE_STEPS * TABLE_STEPS, TABLE_STEPS)
         checkGl("table")
         tableLook = look
+    }
+
+    private fun bindTable(texture: Int) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    private fun textureOf(lut: Lut): Int {
+        if (lut == shownLut) return lutTexture
+        val pixels = ByteBuffer.allocateDirect(lut.table.size).put(lut.table).apply { flip() }
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexture)
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, TABLE_STEPS * TABLE_STEPS, TABLE_STEPS, 0,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels
+        )
+        checkGl("LUT")
+        shownLut = lut
+        return lutTexture
     }
 }

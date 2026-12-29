@@ -9,6 +9,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Size
 import com.example.camerax86.camera.photoName
 import com.example.camerax86.settings.PhotoFormat
@@ -101,6 +102,12 @@ class PhotoStore(context: Context) {
         if (!c.moveToFirst()) return null
         c.getLong(2) to SavedPhoto(ContentUris.withAppendedId(collection, c.getLong(0)), c.getString(1) ?: "*/*")
     }
+
+    /** What a file that the user picked is called, or nothing if that isn't known. */
+    fun nameOf(uri: Uri): String =
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }.orEmpty()
 
     fun thumbnail(uri: Uri): Bitmap = resolver.loadThumbnail(uri, Size(256, 256), null)
 

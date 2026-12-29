@@ -929,7 +929,7 @@ class VideoCamera(
 
     private fun describeSettings() = listOf(
         "video=${option?.key}", "codec=${codec.label}", "bitrate=${mbpsLabel(bitrate)}", "mic=$hasMic",
-        "stock=$stockProcessing", "nr=$noiseReduction", "profile=${profile.id}",
+        "stock=$stockProcessing", "nr=$noiseReduction", "profile=${profile.id}", "lut=${wantedLook.lut?.name ?: "none"}",
         "reduced=${reducedEffects.joinToString("+") { it.key }.ifEmpty { "none" }}", "stabilisation=$stabilisation", "torch=$torch",
         "mirror=${settings.mirror && canMirror}",
         "zoom=%.2f".format(zoom), "exposure=${manualExposure ?: autoExposure}", "wb=${whiteBalance.current}", "focus=${manualFocus.current}", "lock=${activeLock ?: "none"}"

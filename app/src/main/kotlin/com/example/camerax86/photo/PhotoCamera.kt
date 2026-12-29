@@ -6,6 +6,7 @@ import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.util.Size
@@ -60,7 +61,12 @@ import com.example.camerax86.settings.FlashMode
 import com.example.camerax86.settings.PhotoFormat
 import com.example.camerax86.settings.SettingsStore
 import com.google.common.util.concurrent.ListenableFuture
+import com.example.camerax86.processing.CubeFile
+import com.example.camerax86.processing.Lut
+import com.example.camerax86.processing.LutInput
 import java.io.File
+import java.io.IOException
+import kotlin.concurrent.thread
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import kotlinx.coroutines.flow.update
@@ -87,6 +93,9 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         private set
     /** The looks that the user saved. */
     var presets by mutableStateOf(store.presets.load())
+        private set
+    /** The LUTs that the user imported. */
+    var luts by mutableStateOf(store.luts.load())
         private set
     override var lens by mutableStateOf<LensCaps?>(null)
         private set
@@ -186,14 +195,18 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
     val noiseReduction get() = settings.noiseReduction.closestIn(lens?.noiseReductions.orEmpty())
     /** None for DNG, so that the viewfinder doesn't promise a look that the file won't have. */
     val profile
-        get() = if (stockProcessing || format == PhotoFormat.DNG) NoProfile else selectedProfile
+        get() = if (usesOwnProcessing) selectedProfile else NoProfile
+    private val usesOwnProcessing get() = !stockProcessing && format != PhotoFormat.DNG
+    /** Like [selectedProfile], for both modes. */
+    val selectedLut get() = luts.find { it.id == settings.lutId }
     /** The one picked for photo and video, each of which only uses it without stock processing. */
     val selectedProfile get() = profileWithId(settings.profileId, profiles)
     /** The built-in ones, then the user's own. */
     val profiles get() = ProcessingProfiles + presets
     /** What the profile does to the picture, with the sliders' values if it is the custom one. */
-    private val look: Look? get() = lookOf(profile)
-    val selectedLook get() = lookOf(selectedProfile) ?: Look()
+    private val look: Look? get() = if (usesOwnProcessing) selectedLook else null
+    /** With the LUT, if there is one. */
+    val selectedLook get() = (lookOf(selectedProfile) ?: Look()).withLut(selectedLut)
     private fun lookOf(profile: ProcessingProfile) =
         if (profile.id == CustomProfile.id) settings.look else profile.look
     /** Only the largest, which comes first. If it turns out not to work, the next one takes over. */
@@ -530,6 +543,38 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         log(LogLevel.INFO, "Presets", "Deleted $id")
     }
 
+    /** Reads a .cube file, stores what it does and selects it. */
+    fun importLut(uri: Uri) = thread(name = "LutImport") {
+        val result = runCatching {
+            val name = photos.nameOf(uri).removeSuffix(".cube").removeSuffix(".CUBE").take(60).ifBlank { "LUT" }
+            val file = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use(CubeFile::read)
+                ?: throw IOException("Couldn't open $uri")
+            val input = file.input(name)
+            store.luts.add(name, file.toTable(input)) to input
+        }
+        main.execute {
+            result.onSuccess { (lut, input) ->
+                luts = store.luts.load()
+                update(settings.copy(lutId = lut.id))
+                log(LogLevel.INFO, "LUT", "Imported $lut, made for $input")
+                show(
+                    if (input == LutInput.OTHER_LOG) "Made for log footage, so the colours may look wrong"
+                    else "Imported $lut"
+                )
+            }.onFailure {
+                val reason = (it as? IllegalArgumentException)?.message ?: "Couldn't import that file"
+                fail(reason, it)
+            }
+        }
+    }
+
+    fun deleteLut(lut: Lut) {
+        if (settings.lutId == lut.id) update(settings.copy(lutId = null))
+        store.luts.delete(lut.id)
+        luts = store.luts.load()
+        log(LogLevel.INFO, "LUT", "Deleted $lut")
+    }
+
     fun selectSize(size: Size) {
         lens?.let { update(settings.withSize(it.facing, size)) }
     }
@@ -823,7 +868,7 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
 
     private fun describeSettings() = listOf(
         "size=$photoSize", "format=$format", "priority=${settings.capturePriority.label}", "flash=$flash", "timer=${settings.timer.seconds}s",
-        "stock=$stockProcessing", "nr=$noiseReduction", "profile=${profile.id}", "zoom=%.2f".format(zoom),
+        "stock=$stockProcessing", "nr=$noiseReduction", "profile=${profile.id}", "lut=${look?.lut?.name ?: "none"}", "zoom=%.2f".format(zoom),
         "exposure=${manualExposure ?: autoExposure}",
         "mirror=${settings.mirrorSelfie && canMirror}", "wb=${whiteBalance.current}", "focus=${manualFocus.current}", "lock=${activeLock ?: "none"}"
     ).joinToString(" ")

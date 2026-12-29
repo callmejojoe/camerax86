@@ -8,9 +8,13 @@ import androidx.camera.core.ImageCapture
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.edit
 import com.example.camerax86.camera.NoiseReduction
+import com.example.camerax86.logging.AppLog
+import com.example.camerax86.logging.LogLevel
+import com.example.camerax86.processing.LutStore
 import com.example.camerax86.processing.NoProfile
 import com.example.camerax86.processing.Look
 import com.example.camerax86.processing.LookProperty
+import java.io.File
 
 enum class FlashMode(val label: String, val cameraX: Int) {
     OFF("Off", ImageCapture.FLASH_MODE_OFF),
@@ -70,7 +74,9 @@ data class CameraSettings(
     val grid: Boolean = false,
     val accent: AccentColor = AccentColor.PEACH,
     // new in CameraSettings
-    val look: Look = Look()
+    val look: Look = Look(),
+    /** Comes after the profile. Null for none. */
+    val lutId: String? = null
 ) {
     /** True if switching between the two needs the camera to be set up again. */
     fun needsRebind(other: CameraSettings) = this != withCameraSetupOf(other)
@@ -112,6 +118,9 @@ class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("camera", Context.MODE_PRIVATE)
     private val facings = listOf(CameraSelector.LENS_FACING_BACK, CameraSelector.LENS_FACING_FRONT)
     val presets = PresetStore(prefs)
+    val luts = LutStore(File(context.filesDir, "luts")) {
+        AppLog.write(LogLevel.ERROR, "LUT", "Couldn't read a stored LUT: $it")
+    }
 
     fun load(): CameraSettings {
         val default = CameraSettings()
@@ -136,7 +145,8 @@ class SettingsStore(context: Context) {
             grid = prefs.getBoolean("grid", default.grid),
             accent = enumPref("accent", default.accent),
             // new in load()
-            look = prefs.readLook()
+            look = prefs.readLook(),
+            lutId = prefs.getString("lut", null)
         )
     }
 
@@ -155,6 +165,7 @@ class SettingsStore(context: Context) {
         putString("accent", s.accent.name)
         // new in save()
         putLook(s.look)
+        putString("lut", s.lutId)
     }
 
     /** Null until the RAW test has run for this camera. [key] should change with the firmware. */

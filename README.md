@@ -14,7 +14,7 @@ It's an early version (0.2.1), and the interface is still temporary.
   switching lenses while recording
 - **Both**: tap to focus, hold to lock, zoom, manual focus, brightness, exposure lock, ISO and shutter speed, white balance, noise reduction, accent colours,
   in-app logs
-- **Default camera**: opens from camera shortcuts and on top of the lock screen, where it only shows the photos just taken
+- **Default camera**: opens from camera shortcuts, a Quick Settings tile and on top of the lock screen, where it only shows the photos just taken
 
 ## Build
 
@@ -47,6 +47,10 @@ Everything is in `app/src/main/kotlin/com/example/camerax86/`:
 
 **Add a processing profile:** create a `ProcessingProfile` in its own file in `processing/` and append
 it to the list in `ProcessingProfiles.kt`. It then shows up in the settings when stock processing is off.
+
+**LUTs (experimental):** import `.cube` files in the settings when stock processing is off. They are resampled to
+32 steps and come after the profile. Film looks made for Cineon Log, like those of DaVinci Resolve, are converted
+to normal pictures. LUTs for the log footage of other cameras aren't, so their colours will be off.
 
 **Bring back a video size:** the disabled ones are commented out in `video/VideoOptions.kt`, with the reasons.
 
