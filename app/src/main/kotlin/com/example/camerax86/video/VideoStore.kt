@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.provider.MediaStore
 import com.example.camerax86.camera.videoName
+import com.example.camerax86.location.Place
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
@@ -62,15 +63,16 @@ class VideoStore(private val context: Context) {
     }
 
     /** Adds what MediaRecorder leaves out, once it is done with the file. Returns the size, for [removeTags]. */
-    fun addTags(file: VideoFile): Int {
+    fun addTags(file: VideoFile, place: Place?): Int {
         val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
         return taggerFor(file.descriptor).add(
-            mapOf(
+            listOfNotNull(
                 VideoTag.MAKE to Build.MANUFACTURER,
                 VideoTag.MODEL to Build.MODEL,
                 VideoTag.SOFTWARE to "Camerax86 $version",
-                VideoTag.DATE to SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(file.createdAt)
-            )
+                VideoTag.DATE to SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(file.createdAt),
+                place?.let { VideoTag.LOCATION to it.iso6709() }
+            ).toMap()
         )
     }
 

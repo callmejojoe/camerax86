@@ -34,7 +34,7 @@ open class MainActivity : ComponentActivity() {
     private val camera by lazy { PhotoCamera(this, onlyNewPhotos) }
     private val video by lazy {
         VideoCamera(
-            this, selectedProfile = { camera.selectedProfile }, selectedLook = { camera.selectedLook },
+            this, selectedProfile = { camera.selectedProfile }, selectedLook = { camera.selectedLook }, place = { camera.place },
             onSaved = camera.gallery::refresh
         )
     }

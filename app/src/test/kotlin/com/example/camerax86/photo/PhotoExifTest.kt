@@ -1,5 +1,6 @@
 package com.example.camerax86.photo
 
+import com.example.camerax86.location.Place
 import com.example.camerax86.settings.PhotoFormat
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -51,6 +52,33 @@ class PhotoExifTest {
                 .putShort(84, 4000)
                 .array()
             assertArrayEquals("$order, and everything else as it was", expected, developed)
+        }
+    }
+
+    @Test
+    fun addsWhereItWasTaken() {
+        for (order in listOf(ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN)) {
+            val without = developedExif(jpeg(exif(order)), 3000, 4000)!!
+            val exif = developedExif(jpeg(exif(order)), 3000, 4000, Place(-33.8568, 151.2153, 12.5))!!
+            assertArrayEquals("everything after the header stays where it was",
+                without.copyOfRange(8, without.size), exif.copyOfRange(8, without.size))
+            val data = ByteBuffer.wrap(exif).order(order)
+            val directory = data.getInt(4)
+            assertEquals(3, data.getShort(directory).toInt())
+            val tags = (0..2).map { data.getShort(directory + 2 + it * 12).toInt() and 0xFFFF }
+            assertEquals("in order", listOf(0x0112, 0x8769, 0x8825), tags)
+            assertEquals("the details are still found", 50, data.getInt(directory + 2 + 12 + 8))
+            assertEquals("no thumbnail", 0, data.getInt(directory + 2 + 36))
+
+            val gps = data.getInt(directory + 2 + 24 + 8)
+            assertEquals(7, data.getShort(gps).toInt())
+            fun entry(i: Int) = gps + 2 + i * 12
+            assertEquals('S'.code, data.get(entry(1) + 8).toInt())
+            assertEquals('E'.code, data.get(entry(3) + 8).toInt())
+            fun numbers(i: Int) = data.getInt(entry(i) + 8).let { at -> (0..5).map { data.getInt(at + it * 4) } }
+            assertEquals("33 degrees, 51 minutes, 24.48 seconds", listOf(33, 1, 51, 1, 244800, 10000), numbers(2))
+            assertEquals(listOf(151, 1, 12, 1, 550800, 10000), numbers(4))
+            assertEquals(1250, data.getInt(data.getInt(entry(6) + 8)))
         }
     }
 

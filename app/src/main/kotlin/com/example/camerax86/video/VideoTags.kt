@@ -10,7 +10,8 @@ enum class VideoTag(val type: String) {
     MODEL("\u00A9mod"),
     SOFTWARE("\u00A9swr"),
     /** With the time zone, which the file's own date doesn't have. */
-    DATE("\u00A9day")
+    DATE("\u00A9day"),
+    LOCATION("\u00A9xyz")
 }
 
 /** One char per byte, which the copyright sign needs. */

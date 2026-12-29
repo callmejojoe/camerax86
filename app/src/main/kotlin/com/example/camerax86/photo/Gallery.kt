@@ -55,12 +55,7 @@ class Gallery(
 
     fun openLast() {
         val photo = lastPhoto ?: return show("Nothing taken yet")
-        val lock = context.getSystemService(KeyguardManager::class.java)
-        if (!lock.isKeyguardLocked || context !is Activity) return open(photo)
-        // The gallery shows all the other photos too.
-        lock.requestDismissKeyguard(context, object : KeyguardManager.KeyguardDismissCallback() {
-            override fun onDismissSucceeded() = open(photo)
-        })
+        context.whenUnlocked { open(photo) } // the gallery shows all the other photos too
     }
 
     private fun open(photo: SavedPhoto) {
@@ -73,4 +68,13 @@ class Gallery(
             fail("No app can open this", e)
         }
     }
+}
+
+/** Asks for the PIN or pattern first if this is on top of the lock screen. */
+fun Context.whenUnlocked(block: () -> Unit) {
+    val lock = getSystemService(KeyguardManager::class.java)
+    if (!lock.isKeyguardLocked || this !is Activity) return block()
+    lock.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+        override fun onDismissSucceeded() = block()
+    })
 }

@@ -8,10 +8,10 @@ import androidx.compose.runtime.setValue
 /**
  * Counts the photos on their way. The camera takes one at a time, but the next one doesn't have to
  * wait until the last one is processed and stored. Main thread only.
- *
- * @param limit how many can wait at most, because each takes memory
  */
-class ShotQueue(private val limit: Int = 3) {
+class ShotQueue(limit: Int = 3) {
+    /** How many can wait at most, because each takes memory. */
+    var limit by mutableIntStateOf(limit)
     /** From the shutter press until the camera has delivered the picture. It can't be set up again meanwhile. */
     var capturing by mutableStateOf(false)
         private set

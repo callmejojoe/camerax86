@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.camerax86.canOfferQuickTile
+import com.example.camerax86.location.PlaceFinder
 import com.example.camerax86.offerQuickTile
 import com.example.camerax86.processing.Lut
 import com.example.camerax86.camera.NoiseReduction
@@ -62,6 +63,8 @@ fun SettingsSheet(
                 }
             }
 
+            SwitchRow("Scan QR codes", settings.scanCodes) { camera.update(settings.copy(scanCodes = it)) }
+            LocationRow(camera)
             SwitchRow("Grid", settings.grid) { camera.update(settings.copy(grid = it)) }
             AccentRow(settings.accent) { camera.update(settings.copy(accent = it)) }
             QuickTileButton()
@@ -108,6 +111,7 @@ fun VideoSettingsSheet(
                     style = MaterialTheme.typography.bodySmall
                 )
             }
+            LocationRow(camera)
             SwitchRow("Grid", camera.settings.grid) { camera.update(camera.settings.copy(grid = it)) }
             AccentRow(camera.settings.accent) { camera.update(camera.settings.copy(accent = it)) }
             if (video.failedCount > 0) TextButton(onClick = video::forgetFailures) {
@@ -175,6 +179,17 @@ private fun LutRows(camera: PhotoCamera) {
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } }
         )
+    }
+}
+
+/** For photos and videos alike. */
+@Composable
+private fun LocationRow(camera: PhotoCamera) {
+    val asking = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        camera.changeSaveLocation(true) // says so if it still isn't allowed
+    }
+    SwitchRow("Save location", camera.settings.saveLocation && camera.locationAllowed) { on ->
+        if (on && !camera.locationAllowed) asking.launch(PlaceFinder.Permissions) else camera.changeSaveLocation(on)
     }
 }
 

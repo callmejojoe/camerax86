@@ -10,6 +10,7 @@ import androidx.core.content.edit
 import com.example.camerax86.camera.NoiseReduction
 import com.example.camerax86.logging.AppLog
 import com.example.camerax86.logging.LogLevel
+import com.example.camerax86.photo.ShotMode
 import com.example.camerax86.processing.LutStore
 import com.example.camerax86.processing.NoProfile
 import com.example.camerax86.processing.Look
@@ -76,7 +77,12 @@ data class CameraSettings(
     // new in CameraSettings
     val look: Look = Look(),
     /** Comes after the profile. Null for none. */
-    val lutId: String? = null
+    val lutId: String? = null,
+    val shotMode: ShotMode = ShotMode.NORMAL,
+    /** Looks for QR codes in the viewfinder. */
+    val scanCodes: Boolean = false,
+    /** Stores where photos and videos were taken in the files themselves. */
+    val saveLocation: Boolean = false
 ) {
     /** True if switching between the two needs the camera to be set up again. */
     fun needsRebind(other: CameraSettings) = this != withCameraSetupOf(other)
@@ -88,7 +94,9 @@ data class CameraSettings(
         format = other.format,
         capturePriority = other.capturePriority,
         stockProcessing = other.stockProcessing,
-        noiseReduction = other.noiseReduction
+        noiseReduction = other.noiseReduction,
+        shotMode = other.shotMode,
+        scanCodes = other.scanCodes
     )
 }
 
@@ -146,7 +154,10 @@ class SettingsStore(context: Context) {
             accent = enumPref("accent", default.accent),
             // new in load()
             look = prefs.readLook(),
-            lutId = prefs.getString("lut", null)
+            lutId = prefs.getString("lut", null),
+            shotMode = enumPref("shot_mode", default.shotMode),
+            scanCodes = prefs.getBoolean("scan_codes", default.scanCodes),
+            saveLocation = prefs.getBoolean("save_location", default.saveLocation)
         )
     }
 
@@ -166,6 +177,9 @@ class SettingsStore(context: Context) {
         // new in save()
         putLook(s.look)
         putString("lut", s.lutId)
+        putString("shot_mode", s.shotMode.name)
+        putBoolean("scan_codes", s.scanCodes)
+        putBoolean("save_location", s.saveLocation)
     }
 
     /** Null until the RAW test has run for this camera. [key] should change with the firmware. */

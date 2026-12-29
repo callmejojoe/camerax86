@@ -51,12 +51,15 @@ import com.example.camerax86.camera.awaitCameraFree
 import com.example.camerax86.camera.exposureOf
 import com.example.camerax86.capabilities.LensCaps
 import com.example.camerax86.capabilities.readLensCaps
+import com.example.camerax86.location.PlaceFinder
 import com.example.camerax86.logging.AppLog
 import com.example.camerax86.logging.LogLevel
 import com.example.camerax86.logging.describeModes
 import com.example.camerax86.processing.NoProfile
 import com.example.camerax86.processing.profileWithId
+import com.example.camerax86.scan.QrScanner
 import com.example.camerax86.settings.CameraSettings
+import com.example.camerax86.settings.CapturePriority
 import com.example.camerax86.settings.FlashMode
 import com.example.camerax86.settings.PhotoFormat
 import com.example.camerax86.settings.SettingsStore
@@ -75,7 +78,15 @@ import com.example.camerax86.processing.ProcessingProfile
 import com.example.camerax86.processing.ProcessingProfiles
 import com.example.camerax86.processing.Look
 import com.example.camerax86.processing.PreviewEffect
+import java.util.Collections
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Preview, camera controls and photo saving. The public state is Compose state, so the UI just
@@ -132,6 +143,16 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
     )
     val gallery = Gallery(context, photos, main, onlyNewPhotos, ::show, ::fail, ::log)
     private val capture = PhotoCapture(context, photos, main, ::fail)
+    val scanner = QrScanner(main)
+    private val placeFinder = PlaceFinder(context, ::log)
+    /** Null if it isn't known, or not wanted in the files. */
+    val place get() = if (settings.saveLocation) placeFinder.current else null
+    private val scope = MainScope()
+    /** Replaces exposure and focus while several photos are taken for one. */
+    private var step: Step? = null
+
+    /** @param focus null leaves it to the camera */
+    private class Step(val exposure: ManualExposure, val focus: Float?)
 
     private var owner: LifecycleOwner? = null
     private var provider: ProcessCameraProvider? = null
@@ -182,6 +203,8 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         /** When the sensor started on it. */
         @Volatile var exposedAt: Long? = null
         @Volatile var result: CaptureResult? = null
+        /** More than one if they are merged. */
+        val exposures: MutableList<ManualExposure> = Collections.synchronizedList(mutableListOf())
     }
 
     // What actually applies on the current lens, whatever the saved settings ask for.
@@ -189,7 +212,17 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
     val formats: List<PhotoFormat>
         get() = PhotoFormat.entries.filter { it != PhotoFormat.DNG || lens?.facing in rawWorks }
     val format get() = settings.format.takeIf { it in formats } ?: PhotoFormat.JPEG
-    val flash get() = settings.flash.takeIf { it in lens?.flashModes.orEmpty() } ?: FlashMode.OFF
+    /** Merging needs photos with an exact exposure, and pixels to work on. */
+    val shotModes: List<ShotMode>
+        get() = if (isoRange != null && shutterRange != null && format != PhotoFormat.DNG) ShotMode.entries
+            else listOf(ShotMode.NORMAL)
+    val shotMode get() = settings.shotMode.takeIf { it in shotModes } ?: ShotMode.NORMAL
+    /** Only one of the merged photos would have it, and it couldn't be exposed for. */
+    val canFlash get() = lens?.hasFlash == true && shotMode == ShotMode.NORMAL
+    val flash get() = settings.flash.takeIf { canFlash && it in lens?.flashModes.orEmpty() } ?: FlashMode.OFF
+    /** Several photos in a row have to be quick, and their exposure is already known. */
+    private val capturePriority
+        get() = if (shotMode == ShotMode.NORMAL) settings.capturePriority else CapturePriority.FAST
     val stockProcessing get() = settings.stockProcessing || lens?.canTurnOffProcessing != true
     /** Null if the lens doesn't say what it can do. */
     val noiseReduction get() = settings.noiseReduction.closestIn(lens?.noiseReductions.orEmpty())
@@ -225,6 +258,7 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         owner.lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 rotationListener.enable()
+                if (settings.saveLocation) placeFinder.start()
                 // The one on the lock screen takes the camera away from this one.
                 val capture = imageCapture ?: return
                 if (provider?.isBound(capture) == false) bind()
@@ -233,6 +267,7 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
             override fun onResume(owner: LifecycleOwner) = gallery.refresh()
             override fun onStop(owner: LifecycleOwner) {
                 rotationListener.disable()
+                placeFinder.stop()
                 shots.forget()
             }
             override fun onDestroy(owner: LifecycleOwner) = previewEffect.release()
@@ -273,6 +308,7 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
             camera = null
             imageCapture = null
             activeLock = null
+            scanner.clear()
             provider?.unbindAll()
             log(LogLevel.INFO, "Bind", "Camera released for video")
         }
@@ -334,14 +370,15 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
                 .also { Camera2Interop.Extender(it).setSessionCaptureCallback(previewWatcher(id)) }
                 .build()
             val capture = ImageCapture.Builder()
-                .setCaptureMode(settings.capturePriority.cameraX)
+                .setCaptureMode(capturePriority.cameraX)
                 .setResolutionSelector(exactResolution(size))
                 .setFlashMode(flash.cameraX)
                 .setTargetRotation(deviceRotation)
                 .apply {
                     if (format == PhotoFormat.DNG) setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW)
-                    // PNGs are made from the camera's JPEG, so ask for the best one it can give.
-                    if (format == PhotoFormat.PNG) setJpegQuality(100)
+                    // PNGs are made from the camera's JPEG, so ask for the best one it can give. Merging
+                    // evens out the losses, and several of the best ones would take too much memory.
+                    if (format == PhotoFormat.PNG && shotMode == ShotMode.NORMAL) setJpegQuality(100)
                 }
                 .also { if (!stockProcessing) turnOffProcessing(it, lens) }
                 .also { setNoiseReduction(it, noiseReduction) }
@@ -356,6 +393,9 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
             // For every profile, also None, so that switching between them doesn't set up the camera again.
             val live = !stockProcessing && !testingRaw && previewEffectWorks
             if (live) useCases.addEffect(previewEffect)
+            scanner.clear()
+            val scanning = settings.scanCodes && !testingRaw
+            if (scanning) useCases.addUseCase(scanner.useCase())
             previewEffect.look = look ?: Look()
             val camera = provider.bindToLifecycle(owner, selector, useCases.build())
             preview.surfaceProvider = view.surfaceProvider
@@ -365,10 +405,17 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
             val actual = capture.resolutionInfo?.resolution
             if (actual != null) previewEffect.photoLength = maxOf(actual.width, actual.height)
             if (!testingRaw && size != null && actual != null && actual != size) {
+                if (scanning) { // more likely to be the reason
+                    log(LogLevel.WARN, "Bind", "Asked for $size but got $actual, trying without scanning")
+                    show("This lens can't scan codes")
+                    settings = settings.copy(scanCodes = false)
+                    return bind()
+                }
                 return dropSize(size, actual)
             }
             log(LogLevel.INFO, "Bind", "Camera set up, photo $actual, " +
-                "preview ${preview.resolutionInfo?.resolution}" + if (live) " with live profile" else "")
+                "preview ${preview.resolutionInfo?.resolution}" + (if (live) " with live profile" else "") +
+                if (scanning) ", scanning for codes" else "")
             restoreControls(camera)
             watchState(camera, owner)
         } catch (e: Exception) {
@@ -493,6 +540,8 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
     fun update(new: CameraSettings) {
         if (new == settings) return
         if (!new.needsRebind(settings)) {
+            val saveLocation = new.saveLocation
+            if (saveLocation != settings.saveLocation) if (saveLocation) placeFinder.start() else placeFinder.stop()
             settings = new
             imageCapture?.flashMode = flash.cameraX
             previewEffect.look = look ?: Look()
@@ -504,6 +553,15 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         if (capturing) return show("Still taking the last photo")
         settings = new
         bind()
+    }
+
+    /** True if Android allows it. Otherwise it has to be asked, and then [changeSaveLocation] called. */
+    val locationAllowed get() = placeFinder.isAllowed
+
+    fun changeSaveLocation(on: Boolean) {
+        if (on && !placeFinder.isAllowed) return show("Location isn't allowed for this app")
+        update(settings.copy(saveLocation = on))
+        if (on && !placeFinder.isTurnedOn) show("Location is turned off on this phone")
     }
 
     /** Saves the custom look under a name and selects it. */
@@ -633,8 +691,19 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
 
     /** Exposure, white balance and focus, for the preview and the photo, on top of what CameraX sets. */
     private fun applyManualControls() {
-        val control = Camera2CameraControl.from(camera?.cameraControl ?: return)
-        val exposure = manualExposure
+        // Replaces everything that was set before.
+        Camera2CameraControl.from(camera?.cameraControl ?: return).setCaptureRequestOptions(manualControls()).onFailure {
+            fail("Exposure, focus or white balance didn't change", it)
+            manualExposure = null
+            autoExposure.reset()
+            whiteBalance.reset()
+            manualFocus.reset()
+        }
+    }
+
+    private fun manualControls(): CaptureRequestOptions {
+        val step = step
+        val exposure = step?.exposure ?: manualExposure
         val options = CaptureRequestOptions.Builder()
         if (exposure != null) options
             .setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
@@ -652,14 +721,17 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         if (exposure == null && !autoExposure.isAutomatic) autoExposure.addTo(request)
         if (whiteBalance.current != WhiteBalance.Auto) whiteBalance.addTo(request)
         manualFocus.addTo(request)
-        // Replaces everything that was set before.
-        control.setCaptureRequestOptions(options.build()).onFailure {
-            fail("Exposure, focus or white balance didn't change", it)
-            manualExposure = null
-            autoExposure.reset()
-            whiteBalance.reset()
-            manualFocus.reset()
+        // Photos that are merged have to be the same in everything else.
+        if (step != null) {
+            if (whiteBalance.current == WhiteBalance.Auto && lens?.canLockWhiteBalance == true) {
+                request.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+            }
+            if (manualFocus.current == Focus.Auto && step.focus != null) {
+                request.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                request.set(CaptureRequest.LENS_FOCUS_DISTANCE, step.focus)
+            }
         }
+        return options.build()
     }
 
     override fun focusAt(x: Float, y: Float) = startFocus(x, y, lock = false)
@@ -728,17 +800,87 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
 
     /** If the camera is still busy with the last one, this follows as soon as it is free. */
     fun takePhoto() {
-        if (testingRaw || !shots.press()) return
+        if (testingRaw) return
+        shots.limit = if (shotMode == ShotMode.NORMAL) 3 else 2 // each of these is several photos
+        if (!shots.press()) return
         val chosen = ProcessingProfile(profile.id, profile.label, look)
         val useCase = imageCapture ?: return show("The camera isn't ready")
-        val new = Shot(format, photoSize, settings.capturePriority.label, lens?.cameraId, describeSettings())
-        shot = new
-        shots.start()
-        capture.take(
-            useCase, format, mirror = settings.mirrorSelfie && canMirror, chosen, new.takenAt, ::onCaptured
-        ) { result ->
+        val new = Shot(format, photoSize, capturePriority.label, lens?.cameraId, describeSettings())
+        val mirror = settings.mirrorSelfie && canMirror
+        val onDone = { result: Result<SavedPhoto> ->
             shots.done()
             result.fold({ onPhotoSaved(new, it) }, { onPhotoFailed(new, it) })
+        }
+        shot = new
+        shots.start()
+        val mode = shotMode
+        if (mode.merge == null) {
+            return capture.take(useCase, format, mirror, chosen, new.takenAt, place, ::onCaptured, onDone)
+        }
+        val format = format
+        val place = place
+        scope.launch {
+            val jpegs = mutableListOf<CameraJpeg>()
+            val error = runCatching { takeSeveral(useCase, mode, jpegs) }.exceptionOrNull()
+            val seconds = (SystemClock.elapsedRealtime() - new.pressedAt) / 1000f
+            if (error == null) log(LogLevel.INFO, "Merge", "Took ${jpegs.size} photos in %.1f s".format(seconds))
+            else log(LogLevel.WARN, "Merge", "Stopped after ${jpegs.size} photos and %.1f s: $error".format(seconds))
+            onCaptured()
+            if (jpegs.isEmpty()) return@launch onDone(Result.failure(error ?: IOException("No photo")))
+            capture.mergeAndDevelop(jpegs, mode.merge, format, mirror, chosen, new.takenAt, place, onDone)
+        }
+    }
+
+    /** Adds them to [jpegs] one by one, so that a problem doesn't take away those that worked. */
+    private suspend fun takeSeveral(useCase: ImageCapture, mode: ShotMode, jpegs: MutableList<CameraJpeg>) {
+        val isos = isoRange ?: throw IOException("This lens has no manual exposure")
+        val shutters = shutterRange ?: throw IOException("This lens has no manual exposure")
+        if (manualExposure == null) awaitAutoExposure()
+        val metered = manualExposure ?: meteredExposure() ?: throw IOException("The camera didn't say how it exposes")
+        val exposures = mode.exposures(metered, isos, shutters)
+        log(LogLevel.INFO, "Merge", "${mode.label}: metered $metered, taking ${exposures.joinToString()}")
+        show("Hold still")
+        val focus = manualFocus.metered()
+        try {
+            for (exposure in exposures) {
+                if (step?.exposure != exposure) expose(Step(exposure, focus))
+                // CameraX gives up by itself if the camera closes, but a stuck camera would block the shutter for good.
+                jpegs += withTimeout(10_000) { useCase.takeJpeg() }
+            }
+        } finally {
+            // A lock would otherwise hold on to the last exposure instead of the one it was meant for.
+            if (autoExposure.locked || activeLock != null) runCatching { expose(Step(metered, focus)) }
+            step = null
+            applyManualControls()
+            dismissMessage()
+        }
+    }
+
+    /** After several photos it takes a moment until the camera has found its own exposure again. */
+    private suspend fun awaitAutoExposure() = withTimeoutOrNull(1500) {
+        while (true) {
+            val frame = lastFrame
+            if (frame != null && frame.get(CaptureResult.CONTROL_AE_MODE) != CameraMetadata.CONTROL_AE_MODE_OFF &&
+                frame.get(CaptureResult.CONTROL_AE_STATE) != CameraMetadata.CONTROL_AE_STATE_SEARCHING
+            ) break
+            delay(30)
+        }
+    }
+
+    /** Returns once the camera uses it, so that the next photo has it. */
+    private suspend fun expose(new: Step) {
+        step = new
+        val control = Camera2CameraControl.from(camera?.cameraControl ?: throw IOException("The camera is gone"))
+        withTimeout(3000) {
+            suspendCancellableCoroutine { waiting ->
+                val done = control.setCaptureRequestOptions(manualControls())
+                done.addListener({
+                    val error = runCatching { done.get() }.exceptionOrNull().let { (it as? ExecutionException)?.cause ?: it }
+                    // Replaced by a newer request, for example from a slider, which includes this step.
+                    if (error == null || error is CameraControl.OperationCanceledException) waiting.resume(Unit)
+                    else waiting.resumeWithException(error)
+                }, main)
+            }
         }
     }
 
@@ -750,6 +892,7 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
             "shutter lag ${shot.exposedAt?.let { "${it - shot.pressedAt} ms" } ?: "not reported"}, " +
             "saved after ${SystemClock.elapsedRealtime() - shot.pressedAt} ms, ${shots.unsaved} more on their way")
         val still = shot.result
+        if (shot.exposures.size > 1) log(LogLevel.INFO, "Merge", "The camera used ${shot.exposures.toList().joinToString()}")
         when {
             still != null -> log(LogLevel.INFO, "Processing", "Photo: ${describeModes(still)}")
             else -> log(LogLevel.WARN, "Processing", "No result for the photo itself. " +
@@ -814,7 +957,9 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         ) {
             val intent = result.get(CaptureResult.CONTROL_CAPTURE_INTENT)
                 ?: request.get(CaptureRequest.CONTROL_CAPTURE_INTENT)
-            if (intent == CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE) shot?.result = result
+            if (intent != CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE) return
+            shot?.result = result
+            exposureOf(result)?.let { shot?.exposures?.add(it) }
         }
     }
 
@@ -867,9 +1012,9 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         AppLog.write(level, tag, text, lens?.cameraId, describeSettings())
 
     private fun describeSettings() = listOf(
-        "size=$photoSize", "format=$format", "priority=${settings.capturePriority.label}", "flash=$flash", "timer=${settings.timer.seconds}s",
+        "size=$photoSize", "format=$format", "mode=${shotMode.label}", "priority=${capturePriority.label}", "flash=$flash", "timer=${settings.timer.seconds}s",
         "stock=$stockProcessing", "nr=$noiseReduction", "profile=${profile.id}", "lut=${look?.lut?.name ?: "none"}", "zoom=%.2f".format(zoom),
         "exposure=${manualExposure ?: autoExposure}",
-        "mirror=${settings.mirrorSelfie && canMirror}", "wb=${whiteBalance.current}", "focus=${manualFocus.current}", "lock=${activeLock ?: "none"}"
+        "mirror=${settings.mirrorSelfie && canMirror}", "scan=${settings.scanCodes}", "location=${settings.saveLocation}", "wb=${whiteBalance.current}", "focus=${manualFocus.current}", "lock=${activeLock ?: "none"}"
     ).joinToString(" ")
 }

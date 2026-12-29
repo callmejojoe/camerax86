@@ -1,11 +1,16 @@
 package com.example.camerax86.photo
 
+import com.example.camerax86.location.Place
+import com.example.camerax86.location.SECOND_PARTS
+import com.example.camerax86.location.degreesMinutesSeconds
 import com.example.camerax86.settings.PhotoFormat
 import java.io.FilterOutputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.CRC32
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 // Encoding a bitmap loses the camera's EXIF data. This carries it over as it is, so nothing is
 // rounded or left out, not even the parts that only the phone's maker understands.
@@ -18,14 +23,21 @@ private const val TAG_ORIENTATION = 0x0112
 private const val TAG_EXIF_IFD = 0x8769
 private const val TAG_PIXEL_WIDTH = 0xA002
 private const val TAG_PIXEL_HEIGHT = 0xA003
+private const val TAG_GPS_IFD = 0x8825
+private const val TYPE_BYTE = 1
+private const val TYPE_ASCII = 2
 private const val TYPE_SHORT = 3
+private const val TYPE_LONG = 4
+private const val TYPE_RATIONAL = 5
 
 /**
  * The EXIF data of a camera JPEG, for a developed version of it that is already upright and has the
  * given size. Leaves out the embedded thumbnail, which would show the photo without its profile.
  * Null if there is none.
+ *
+ * @param place where it was taken, if that should be in there
  */
-fun developedExif(jpeg: ByteArray, width: Int, height: Int): ByteArray? {
+fun developedExif(jpeg: ByteArray, width: Int, height: Int, place: Place? = null): ByteArray? {
     val exif = findExif(jpeg) ?: return null
     val order = when (String(exif, 0, 2, Charsets.US_ASCII)) {
         "II" -> ByteOrder.LITTLE_ENDIAN
@@ -49,7 +61,63 @@ fun developedExif(jpeg: ByteArray, width: Int, height: Int): ByteArray? {
             TAG_PIXEL_HEIGHT -> data.putNumber(at, height)
         }
     }
-    return exif
+    // A JPEG has no room for more. The rest matters more than the place.
+    return if (place == null) exif else data.withPlace(place).takeIf { it.size < 65_000 } ?: exif
+}
+
+/**
+ * The first directory needs one more entry than it has room for, so a longer copy of it goes to the
+ * end, followed by the place. Everything else stays where it is, because other entries point to it.
+ */
+private fun ByteBuffer.withPlace(place: Place): ByteArray {
+    val entries = mutableListOf<Pair<Int, Int>>() // tag and where it is
+    forEachTag(getInt(4)) { tag, at -> if (tag != TAG_GPS_IFD) entries += tag to at }
+    val directory = (capacity() + 1) / 2 * 2 // has to be even
+    val gps = directory + 2 + (entries.size + 1) * 12 + 4
+    val fields = gpsFields(place)
+    var values = gps + 2 + fields.size * 12 + 4
+    val result = ByteBuffer.allocate(values + fields.sumOf { if (it.data.size > 4) it.data.size else 0 }).order(order())
+    result.put(array())
+    result.putInt(4, directory)
+
+    result.position(directory)
+    result.putShort((entries.size + 1).toShort())
+    fun putGpsEntry() = result.putShort(TAG_GPS_IFD.toShort()).putShort(TYPE_LONG.toShort()).putInt(1).putInt(gps)
+    val (before, after) = entries.partition { it.first < TAG_GPS_IFD } // they have to be in order
+    before.forEach { (_, at) -> result.put(array(), at, 12) }
+    putGpsEntry()
+    after.forEach { (_, at) -> result.put(array(), at, 12) }
+    result.putInt(0) // still no thumbnail
+
+    result.putShort(fields.size.toShort())
+    for (field in fields) {
+        result.putShort(field.tag.toShort()).putShort(field.type.toShort()).putInt(field.count)
+        if (field.data.size <= 4) result.put(field.data.copyOf(4)) else {
+            result.putInt(values)
+            field.data.forEachIndexed { i, byte -> result.put(values + i, byte) }
+            values += field.data.size
+        }
+    }
+    result.putInt(0)
+    return result.array()
+}
+
+private class GpsField(val tag: Int, val type: Int, val count: Int, val data: ByteArray)
+
+private fun ByteBuffer.gpsFields(place: Place): List<GpsField> {
+    fun fractions(vararg pairs: Pair<Long, Long>) = ByteBuffer.allocate(pairs.size * 8).order(order())
+        .apply { pairs.forEach { putInt(it.first.toInt()).putInt(it.second.toInt()) } }.array()
+    fun angle(degrees: Double) = degreesMinutesSeconds(degrees).let { (d, m, s) -> fractions(d to 1L, m to 1L, s to SECOND_PARTS) }
+    fun text(value: String) = (value + "\u0000").toByteArray(Charsets.US_ASCII)
+    return listOfNotNull(
+        GpsField(0, TYPE_BYTE, 4, byteArrayOf(2, 3, 0, 0)), // the version
+        GpsField(1, TYPE_ASCII, 2, text(place.latitudeRef)),
+        GpsField(2, TYPE_RATIONAL, 3, angle(place.latitude)),
+        GpsField(3, TYPE_ASCII, 2, text(place.longitudeRef)),
+        GpsField(4, TYPE_RATIONAL, 3, angle(place.longitude)),
+        place.altitude?.let { GpsField(5, TYPE_BYTE, 1, byteArrayOf(if (it < 0) 1 else 0)) },
+        place.altitude?.let { GpsField(6, TYPE_RATIONAL, 1, fractions(abs(it * 100).roundToInt().toLong() to 100L)) }
+    )
 }
 
 /** Without the header, so it starts with the byte order. */

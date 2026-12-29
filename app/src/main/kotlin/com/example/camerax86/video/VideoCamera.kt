@@ -35,6 +35,7 @@ import com.example.camerax86.capabilities.VideoCaps
 import com.example.camerax86.capabilities.bitratesFor
 import com.example.camerax86.capabilities.optionsFor
 import com.example.camerax86.capabilities.readVideoCaps
+import com.example.camerax86.location.Place
 import com.example.camerax86.logging.AppLog
 import com.example.camerax86.logging.LogLevel
 import com.example.camerax86.logging.describeVideoModes
@@ -68,11 +69,13 @@ private const val RESERVED_BYTES = 200_000_000L
  *
  * @param selectedProfile the one photo mode uses too, as Compose state
  * @param selectedLook what it does to the picture
+ * @param place where the phone is, if videos should say so
  */
 class VideoCamera(
     private val context: Context,
     private val selectedProfile: () -> ProcessingProfile,
     private val selectedLook: () -> Look,
+    private val place: () -> Place?,
     private val onSaved: () -> Unit
 ) : CameraControls {
     private val power = context.getSystemService(PowerManager::class.java)
@@ -779,6 +782,7 @@ class VideoCamera(
         recording = null
         level = null
         val elapsed = ended.elapsedMs
+        val place = place()
 
         val uri = ended.file.uri
         var stopError: Throwable? = null
@@ -789,8 +793,8 @@ class VideoCamera(
             stopError = runCatching { ended.recorder.stop() }.exceptionOrNull()
             runCatching { ended.recorder.release() }
             runCatching { ended.gpu.disconnect() }
-            val tags = if (stopError != null) null else runCatching { videos.addTags(ended.file) }
-                .onSuccess { log(LogLevel.INFO, "Metadata", "Added the phone, app and date to the video") }
+            val tags = if (stopError != null) null else runCatching { videos.addTags(ended.file, place) }
+                .onSuccess { log(LogLevel.INFO, "Metadata", "Added the phone, app and date to the video" + if (place != null) ", and the location" else "") }
                 .onFailure { log(LogLevel.WARN, "Metadata", "Video saved without the phone's name: $it") }
                 .getOrNull()
             runCatching { ended.file.descriptor.close() }

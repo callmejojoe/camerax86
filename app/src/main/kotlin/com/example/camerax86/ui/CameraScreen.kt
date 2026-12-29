@@ -198,6 +198,7 @@ fun CameraScreen(
         floating = {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Message(controls)
+                if (!isVideo) QrCodeButton(camera.scanner)
                 if (!editingLook) FloatingControls(controls, Modifier.padding(bottom = 8.dp))
             }
         },

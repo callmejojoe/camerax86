@@ -32,6 +32,7 @@ import com.example.camerax86.camera.clockLabel
 import com.example.camerax86.camera.megapixelLabel
 import com.example.camerax86.camera.ratioLabel
 import com.example.camerax86.photo.PhotoCamera
+import com.example.camerax86.photo.ShotMode
 import com.example.camerax86.settings.FlashMode
 import com.example.camerax86.settings.ShutterTimer
 import com.example.camerax86.video.RecordState
@@ -46,7 +47,7 @@ fun SettingsBar(camera: PhotoCamera, onOpen: (Sheet) -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        camera.lens?.takeIf { it.hasFlash }?.let { lens ->
+        camera.lens?.takeIf { camera.canFlash }?.let { lens ->
             val flash = camera.flash
             BarButton(
                 R.drawable.ic_flash, "Flash: ${flash.label}",
@@ -59,6 +60,13 @@ fun SettingsBar(camera: PhotoCamera, onOpen: (Sheet) -> Unit) {
             R.drawable.ic_timer, "Timer: ${timer.seconds} seconds",
             text = "${timer.seconds}s".takeIf { timer != ShutterTimer.OFF },
             onClick = { camera.update(settings.copy(timer = ShutterTimer.entries.after(timer))) }
+        )
+        val modes = camera.shotModes
+        val mode = camera.shotMode
+        if (modes.size > 1) BarButton(
+            R.drawable.ic_layers, "Shot mode: ${mode.label}",
+            text = mode.label.takeIf { mode != ShotMode.NORMAL },
+            onClick = { camera.update(settings.copy(shotMode = modes.after(mode))) }
         )
         // With a single size there is nothing to pick.
         camera.photoSize?.takeIf { camera.photoSizes.size > 1 }?.let { size ->

@@ -12,6 +12,9 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Size
 import com.example.camerax86.camera.photoName
+import com.example.camerax86.location.Place
+import com.example.camerax86.location.SECOND_PARTS
+import com.example.camerax86.location.degreesMinutesSeconds
 import com.example.camerax86.settings.PhotoFormat
 import com.example.camerax86.video.VideoStore
 import java.io.IOException
@@ -45,11 +48,12 @@ class PhotoStore(context: Context) {
     }
 
     /** Stores the camera's own JPEG, marking how it has to be turned to be upright. */
-    fun saveJpegBytes(jpeg: ByteArray, takenAt: Long, rotation: Int, mirror: Boolean): Uri {
+    fun saveJpegBytes(jpeg: ByteArray, takenAt: Long, rotation: Int, mirror: Boolean, place: Place?): Uri {
         val uri = write(PhotoFormat.JPEG, takenAt) { it.write(jpeg) }
         resolver.openFileDescriptor(uri, "rw")?.use {
             ExifInterface(it.fileDescriptor).apply {
                 setAttribute(ExifInterface.TAG_ORIENTATION, exifOrientation(rotation, mirror).toString())
+                if (place != null) setPlace(place)
                 saveAttributes()
             }
         }
@@ -126,7 +130,9 @@ class PhotoStore(context: Context) {
             ExifInterface.TAG_EXPOSURE_TIME, ExifInterface.TAG_F_NUMBER, ExifInterface.TAG_ISO_SPEED_RATINGS,
             ExifInterface.TAG_FOCAL_LENGTH, ExifInterface.TAG_WHITE_BALANCE, ExifInterface.TAG_FLASH,
             ExifInterface.TAG_ORIENTATION
-        ).joinToString { "$it=${exif.getAttribute(it) ?: "missing"}" }
+        ).joinToString { "$it=${exif.getAttribute(it) ?: "missing"}" } +
+            // Not where, because logs get shared.
+            ", Location=" + if (exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE) != null) "yes" else "no"
     } ?: "no file"
 
     private companion object {
@@ -134,10 +140,23 @@ class PhotoStore(context: Context) {
     }
 }
 
+private fun ExifInterface.setPlace(place: Place) {
+    fun angle(degrees: Double) = degreesMinutesSeconds(degrees).let { (d, m, s) -> "$d/1,$m/1,$s/$SECOND_PARTS" }
+    setAttribute(ExifInterface.TAG_GPS_LATITUDE, angle(place.latitude))
+    setAttribute(ExifInterface.TAG_GPS_LATITUDE_REF, place.latitudeRef)
+    setAttribute(ExifInterface.TAG_GPS_LONGITUDE, angle(place.longitude))
+    setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF, place.longitudeRef)
+}
+
 /** Decodes a camera JPEG and bakes rotation and mirroring into the pixels. */
 fun decodeUpright(jpeg: ByteArray, rotation: Int, mirror: Boolean): Bitmap {
     val source = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
         ?: throw IOException("Couldn't decode the photo")
+    return upright(source, rotation, mirror)
+}
+
+/** Recycles [source] unless it can stay as it is. */
+fun upright(source: Bitmap, rotation: Int, mirror: Boolean): Bitmap {
     if (rotation == 0 && !mirror) return source
     val matrix = Matrix().apply {
         postRotate(rotation.toFloat())

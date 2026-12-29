@@ -89,4 +89,7 @@ dependencies {
   // Already shipped transitively; declared so ProcessCameraProvider is visible at compile time.
   implementation("androidx.camera:camera-lifecycle:1.7.0")
   implementation("androidx.camera:camera-view:1.7.0")
+
+  // Reads QR codes, without the network or Google's services
+  implementation("com.google.zxing:core:3.6.0")
 }
