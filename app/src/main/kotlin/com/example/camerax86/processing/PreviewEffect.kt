@@ -30,6 +30,9 @@ class PreviewEffect private constructor(
     /** The long side of the photo in pixels. Sharpening is measured in those. */
     var photoLength by processor::photoLength
 
+    /** Builds what the current [look] needs, so that the first frame doesn't have to wait for it. */
+    fun prepare() = processor.prepare()
+
     /** Call when it won't be bound any more. It cleans up once the camera has let go of it. */
     fun release() = processor.release()
 }
@@ -58,6 +61,16 @@ private class LookProcessor(private val onError: (Throwable) -> Unit) : SurfaceP
     private val cameraMatrix = FloatArray(16)
     private val matrix = FloatArray(16)
 
+    fun prepare() = executor.execute {
+        if (broken || released) return@execute
+        try {
+            openGl()
+            openShader().prepare(look)
+        } catch (e: Exception) {
+            fail(e)
+        }
+    }
+
     /** The camera wants somewhere to draw. */
     override fun onInputSurface(request: SurfaceRequest) {
         if (broken || released) {
@@ -66,7 +79,7 @@ private class LookProcessor(private val onError: (Throwable) -> Unit) : SurfaceP
         }
         try {
             openGl()
-            if (shader == null) shader = LookShader(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
+            openShader()
             val name = createTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
             val texture = SurfaceTexture(name)
             texture.setDefaultBufferSize(request.resolution.width, request.resolution.height)
@@ -138,6 +151,8 @@ private class LookProcessor(private val onError: (Throwable) -> Unit) : SurfaceP
     }
 
     private fun openGl() = egl ?: Egl().also { egl = it }
+
+    private fun openShader() = shader ?: LookShader(GLES11Ext.GL_TEXTURE_EXTERNAL_OES).also { shader = it }
 
     private fun fail(error: Throwable) {
         if (broken) return

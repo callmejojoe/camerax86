@@ -1,0 +1,5 @@
+# What Android compiles ahead of time instead of while the camera is starting. Compose brings its own list.
+HSPLcom/example/camerax86/**->**(**)**
+Lcom/example/camerax86/**;
+HSPLandroidx/camera/**->**(**)**
+Landroidx/camera/**;

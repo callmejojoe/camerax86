@@ -149,6 +149,11 @@ fun CameraScreen(
             camera.resume(video.lens?.facing)
         }
     }
+    // Once photo mode has settled, so that switching to video is quick.
+    LaunchedEffect(camera.allLenses) {
+        delay(2000)
+        video.prepare(camera.allLenses.values)
+    }
     DisposableEffect(video.busy) {
         view.keepScreenOn = video.busy
         onDispose { view.keepScreenOn = false }

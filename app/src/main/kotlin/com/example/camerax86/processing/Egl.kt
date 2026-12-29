@@ -12,7 +12,7 @@ import java.io.IOException
 private const val EGL_RECORDABLE_ANDROID = 0x3142
 
 /**
- * An OpenGL ES 2 context. Belongs to the thread that creates it, so use and release it there.
+ * An OpenGL ES 3 context. Belongs to the thread that creates it, so use and release it there.
  *
  * @param recordable whether some of the windows belong to a video encoder
  */
@@ -28,7 +28,7 @@ class Egl(recordable: Boolean = false) {
         if (!EGL14.eglInitialize(display, version, 0, version, 1)) throw eglError("eglInitialize")
         val attributes = intArrayOf(
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
             EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT
         ) + (if (recordable) intArrayOf(EGL_RECORDABLE_ANDROID, 1) else intArrayOf()) + EGL14.EGL_NONE
         val configs = arrayOfNulls<EGLConfig>(1)
@@ -37,7 +37,7 @@ class Egl(recordable: Boolean = false) {
         config = configs[0] ?: throw IOException("No usable EGL config")
         context = EGL14.eglCreateContext(
             display, config, EGL14.EGL_NO_CONTEXT,
-            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0
         )
         if (context == EGL14.EGL_NO_CONTEXT) throw eglError("eglCreateContext")
         nowhere = EGL14.eglCreatePbufferSurface(

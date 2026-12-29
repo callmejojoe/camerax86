@@ -93,8 +93,11 @@ val Look.expensiveEffects get() = ExpensiveEffects.filter { this[it] != it.neutr
 
 fun Look.without(effects: Set<LookProperty>) = effects.fold(this) { look, it -> look.with(it, it.neutral) }
 
-/** The look in the shader's own terms, by the name of each uniform. */
-fun Look.uniforms(): Map<String, FloatArray> {
+/** Clarity and sharpness in the shader's own terms. */
+fun Look.detail() = floatArrayOf(this[LookProperty.CLARITY] / 100, this[LookProperty.SHARPNESS] / 100 * 1.5f)
+
+/** Tone and colour in the shader's own terms, by the name of each uniform. */
+fun Look.colours(): Map<String, FloatArray> {
     fun part(property: LookProperty) = this[property] / 100
 
     // Multiplying light by a factor multiplies the stored value by a power of it.
@@ -125,7 +128,6 @@ fun Look.uniforms(): Map<String, FloatArray> {
             LookProperty.ORANGE_HUE, LookProperty.ORANGE_SATURATION, LookProperty.ORANGE_LUMINANCE
         ),
         "green" to colour(LookProperty.GREEN_HUE, LookProperty.GREEN_SATURATION, LookProperty.GREEN_LUMINANCE),
-        "blue" to colour(LookProperty.BLUE_HUE, LookProperty.BLUE_SATURATION, LookProperty.BLUE_LUMINANCE),
-        "detail" to floatArrayOf(part(LookProperty.CLARITY), part(LookProperty.SHARPNESS) * 1.5f)
+        "blue" to colour(LookProperty.BLUE_HUE, LookProperty.BLUE_SATURATION, LookProperty.BLUE_LUMINANCE)
     )
 }

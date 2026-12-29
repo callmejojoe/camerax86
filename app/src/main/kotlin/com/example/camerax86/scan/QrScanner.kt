@@ -8,12 +8,8 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
-import com.google.zxing.PlanarYUVLuminanceSource
-import com.google.zxing.ReaderException
-import com.google.zxing.common.HybridBinarizer
-import com.google.zxing.qrcode.QRCodeReader
+import com.example.camerax86.logging.CameraLog
+import com.example.camerax86.logging.LogLevel
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -28,7 +24,7 @@ private const val STAYS_MS = 2000L
 private val scanThread: Executor = Executors.newSingleThreadExecutor()
 
 /** Looks for QR codes in the viewfinder, on the phone itself. Main thread only, except where noted. */
-class QrScanner(private val main: Executor) {
+class QrScanner(private val main: Executor, private val log: CameraLog) {
     /** The one in the picture, or just gone from it. */
     var found by mutableStateOf<QrCode?>(null)
         private set
@@ -37,16 +33,24 @@ class QrScanner(private val main: Executor) {
     private var id = 0
 
     // Only used on scanThread.
-    private val reader = QRCodeReader()
+    private val reader = CodeReader()
     private var pixels = ByteArray(0)
     private var lastLook = 0L
 
-    /** To be bound with the viewfinder. */
-    fun useCase(): ImageAnalysis {
+    /**
+     * To be bound with the viewfinder.
+     *
+     * @param ratio the shape of the sensor. In any other one, the sides of the viewfinder would be missing.
+     */
+    fun useCase(ratio: Float): ImageAnalysis {
         clear()
         val current = id
+        var looks = 0
         val resolution = ResolutionSelector.Builder().setResolutionFilter { sizes, _ ->
-            sizes.sortedBy { abs(it.width * it.height - WANTED.width * WANTED.height) }
+            sizes.sortedWith(
+                compareBy<Size> { abs(it.width.toFloat() / it.height / ratio - 1) > 0.02f }
+                    .thenBy { abs(it.width * it.height - WANTED.width * WANTED.height) }
+            )
         }.build()
         return ImageAnalysis.Builder().setResolutionSelector(resolution).build().apply {
             setAnalyzer(scanThread) { image ->
@@ -55,7 +59,14 @@ class QrScanner(private val main: Executor) {
                     if (now - lastLook < PAUSE_MS) return@setAnalyzer
                     lastLook = now
                     val text = read(image)
-                    main.execute { if (current == id) onLooked(text) }
+                    looks++
+                    // Once it runs at full speed. Shows that pictures arrive, and how long it takes.
+                    val report = if (looks != 20) null else "Looking at ${image.width}x${image.height}, " +
+                        "${SystemClock.elapsedRealtime() - now} ms each time"
+                    main.execute {
+                        if (report != null) log(LogLevel.INFO, "QR", report)
+                        if (current == id) onLooked(text)
+                    }
                 }
             }
         }
@@ -70,27 +81,23 @@ class QrScanner(private val main: Executor) {
         val now = SystemClock.elapsedRealtime()
         if (text != null) {
             foundAt = now
-            if (text != found?.text) found = readCode(text)
+            if (text == found?.text) return
+            val code = readCode(text)
+            found = code
+            // Not what it says, because logs get shared.
+            val kind = if (code.link != null) "a link" else if (code.password != null) "a Wi-Fi network" else "text"
+            log(LogLevel.INFO, "QR", "Found $kind with ${text.length} characters")
         } else if (now - foundAt > STAYS_MS) {
             found = null
         }
     }
 
-    /** On scanThread. Codes can be read at any angle, so the picture doesn't have to be upright. */
+    /** On scanThread. The picture is still turned, but that makes no difference. */
     private fun read(image: ImageProxy): String? {
         val plane = image.planes[0] // only the brightness
         val buffer = plane.buffer
         if (pixels.size < buffer.remaining()) pixels = ByteArray(buffer.remaining())
         buffer.get(pixels, 0, buffer.remaining())
-        // The last row can be shorter than the others.
-        val source = PlanarYUVLuminanceSource(
-            pixels, plane.rowStride, image.height, 0, 0, image.width, image.height, false
-        )
-        return try {
-            reader.decode(BinaryBitmap(HybridBinarizer(source)), mapOf(DecodeHintType.TRY_HARDER to true))
-                .text?.takeIf { it.isNotBlank() }
-        } catch (_: ReaderException) {
-            null
-        }
+        return reader.read(pixels, plane.rowStride, image.width, image.height)
     }
 }

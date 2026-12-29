@@ -75,7 +75,8 @@ open class MainActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.statusBars())
         }
         if (savedInstanceState == null) requestedMode = modeFor(intent.action)
-        askPermission.launch(Manifest.permission.CAMERA)
+        // Asking takes a moment, even if the answer is known.
+        if (isAllowed(Manifest.permission.CAMERA)) start() else askPermission.launch(Manifest.permission.CAMERA)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -98,10 +99,10 @@ open class MainActivity : ComponentActivity() {
     private fun askMicrophoneOnce() {
         if (askedMicrophone) return
         askedMicrophone = true
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
-        }
+        if (!isAllowed(Manifest.permission.RECORD_AUDIO)) askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
     }
+
+    private fun isAllowed(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val shutter = onShutterKey.takeIf { isVolumeKey(keyCode) }

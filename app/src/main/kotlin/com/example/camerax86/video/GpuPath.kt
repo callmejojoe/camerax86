@@ -32,9 +32,10 @@ import kotlin.math.abs
  *
  * The constructor and the functions block for a moment, so call them off the main thread.
  *
+ * @param look what to be ready for
  * @param onError called once, on the OpenGL thread. Nothing is drawn after that, so make a new one.
  */
-class GpuPath(private val onError: () -> Unit) {
+class GpuPath(look: Look, private val onError: () -> Unit) {
     private val thread = HandlerThread("GpuPath", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
     private val createdAt = SystemClock.elapsedRealtime()
@@ -48,7 +49,7 @@ class GpuPath(private val onError: () -> Unit) {
     @Volatile var drawn = FrameCount()
         private set
     /** Can change at any time: the next frame has it. */
-    @Volatile var look = Look()
+    @Volatile var look = look
     /** The long side of the video in pixels, while not recording. Sharpening is measured in those. */
     @Volatile var videoLength = 1920
     val ageMs get() = SystemClock.elapsedRealtime() - createdAt
@@ -82,7 +83,7 @@ class GpuPath(private val onError: () -> Unit) {
 
     private fun setUp() {
         egl = Egl(recordable = true)
-        shader = LookShader(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
+        shader = LookShader(GLES11Ext.GL_TEXTURE_EXTERNAL_OES).also { it.prepare(look) }
         name = createTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
         val texture = SurfaceTexture(name).also { camera = it }
         texture.setOnFrameAvailableListener({

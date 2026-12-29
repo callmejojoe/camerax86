@@ -47,7 +47,6 @@ import com.example.camerax86.camera.RequestOptions
 import com.example.camerax86.camera.UserMessage
 import com.example.camerax86.camera.WhiteBalance
 import com.example.camerax86.camera.WhiteBalanceControl
-import com.example.camerax86.camera.awaitCameraFree
 import com.example.camerax86.camera.exposureOf
 import com.example.camerax86.capabilities.LensCaps
 import com.example.camerax86.capabilities.readLensCaps
@@ -72,6 +71,7 @@ import java.io.IOException
 import kotlin.concurrent.thread
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
 import kotlinx.coroutines.flow.update
 import com.example.camerax86.processing.CustomProfile
 import com.example.camerax86.processing.ProcessingProfile
@@ -143,7 +143,7 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
     )
     val gallery = Gallery(context, photos, main, onlyNewPhotos, ::show, ::fail, ::log)
     private val capture = PhotoCapture(context, photos, main, ::fail)
-    val scanner = QrScanner(main)
+    val scanner = QrScanner(main, ::log)
     private val placeFinder = PlaceFinder(context, ::log)
     /** Null if it isn't known, or not wanted in the files. */
     val place get() = if (settings.saveLocation) placeFinder.current else null
@@ -253,8 +253,11 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
 
     // Setup
 
+    /** Everything slow happens in the background, while the screen is being built. */
     fun start(owner: LifecycleOwner) {
         this.owner = owner
+        previewEffect.look = look ?: Look()
+        previewEffect.prepare()
         owner.lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 rotationListener.enable()
@@ -274,13 +277,15 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         })
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
-            try {
-                provider = future.get().also(::readLenses)
-                bind()
-            } catch (e: Exception) {
-                fail("Camera unavailable", e)
+            val ready = runCatching { future.get().let { it to readLenses(it) } }
+            main.execute {
+                ready.mapCatching { (provider, lenses) ->
+                    this.provider = provider
+                    useLenses(lenses)
+                    bind()
+                }.onFailure { fail("Camera unavailable", it) }
             }
-        }, main)
+        }, Executor { thread(name = "ReadLenses", block = it::run) })
     }
 
     fun attachTo(view: PreviewView) {
@@ -297,22 +302,23 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         return !capturing
     }
 
-    /** Gives the camera to video mode. Returns once it is really closed. */
-    suspend fun release() {
-        if (!released) {
-            released = true
-            shots.forget()
-            bindId++ // frames still on their way no longer count
-            cameraState?.removeObserver(stateObserver)
-            cameraState = null
-            camera = null
-            imageCapture = null
-            activeLock = null
-            scanner.clear()
-            provider?.unbindAll()
-            log(LogLevel.INFO, "Bind", "Camera released for video")
-        }
-        lens?.let { awaitCameraFree(context, it.cameraId) }
+    /**
+     * Gives the camera to video mode. CameraX keeps it open for another second, in case it is needed
+     * again, but whoever opens it before that simply gets it.
+     */
+    fun release() {
+        if (released) return
+        released = true
+        shots.forget()
+        bindId++ // frames still on their way no longer count
+        cameraState?.removeObserver(stateObserver)
+        cameraState = null
+        camera = null
+        imageCapture = null
+        activeLock = null
+        scanner.clear()
+        provider?.unbindAll()
+        log(LogLevel.INFO, "Bind", "Camera released for video")
     }
 
     /** Takes the camera back, on the lens that video mode used last. */
@@ -323,14 +329,19 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
         bind()
     }
 
-    private fun readLenses(provider: ProcessCameraProvider) {
+    /** Takes a moment, so call it off the main thread. */
+    private fun readLenses(provider: ProcessCameraProvider): Map<Int, LensCaps> {
         val selectors = listOf(CameraSelector.DEFAULT_BACK_CAMERA, CameraSelector.DEFAULT_FRONT_CAMERA)
-        allLenses = selectors.filter { provider.hasCamera(it) }.mapNotNull { selector ->
+        return selectors.filter { provider.hasCamera(it) }.mapNotNull { selector ->
             runCatching { readLensCaps(provider.getCameraInfo(selector)) }
                 .onSuccess { AppLog.write(LogLevel.INFO, "Capabilities", it.report, it.cameraId) }
-                .onFailure { log(LogLevel.ERROR, "Capabilities", "Couldn't read a lens: $it") }
+                .onFailure { AppLog.write(LogLevel.ERROR, "Capabilities", "Couldn't read a lens: $it") }
                 .getOrNull()
         }.associateBy { it.facing }
+    }
+
+    private fun useLenses(lenses: Map<Int, LensCaps>) {
+        allLenses = lenses
         canSwapLens = allLenses.size > 1
         rawWorks = allLenses.values
             .filter { it.claimsRaw && store.rawTestResult(rawKey(it)) == true }
@@ -395,10 +406,10 @@ class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) 
             if (live) useCases.addEffect(previewEffect)
             scanner.clear()
             val scanning = settings.scanCodes && !testingRaw
-            if (scanning) useCases.addUseCase(scanner.useCase())
+            if (scanning) useCases.addUseCase(scanner.useCase(lens.sensorRatio))
             previewEffect.look = look ?: Look()
+            preview.surfaceProvider = view.surfaceProvider // later, CameraX would set everything up twice
             val camera = provider.bindToLifecycle(owner, selector, useCases.build())
-            preview.surfaceProvider = view.surfaceProvider
             this.camera = camera
             imageCapture = capture
 

@@ -1,6 +1,7 @@
 package com.example.camerax86.processing
 
 import android.opengl.GLES20
+import android.opengl.GLES30
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -88,22 +89,21 @@ class GlProgram(vertexShader: String, fragmentShader: String) {
     fun drawInto(framebuffer: Int, width: Int, height: Int) {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer)
         GLES20.glViewport(0, 0, width, height)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT) // or the chip would load what was there before
         GLES20.glEnableVertexAttribArray(position)
         GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 0, corners)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 }
 
-/** A texture to draw into. */
-class GlCanvas(width: Int, height: Int) {
+/** A texture to draw into. @param fine with 10 bits per colour, so that blending leaves no visible bands */
+class GlCanvas(width: Int, height: Int, fine: Boolean = false) {
     val texture = createTexture(GLES20.GL_TEXTURE_2D)
     val framebuffer: Int
 
     init {
-        GLES20.glTexImage2D(
-            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
-            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
-        )
+        val format = if (fine) GLES30.GL_RGB10_A2 else GLES30.GL_RGBA8
+        GLES30.glTexStorage2D(GLES20.GL_TEXTURE_2D, 1, format, width, height)
         val names = IntArray(1)
         GLES20.glGenFramebuffers(1, names, 0)
         framebuffer = names[0]

@@ -24,6 +24,7 @@ import com.example.camerax86.logging.LogLevel
 import java.io.IOException
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -126,13 +127,13 @@ class VideoSession(
     suspend fun open(caps: VideoCaps): CameraDevice {
         device?.let { return it }
         val id = caps.lens.cameraId
-        if (!awaitCameraFree(context, id)) log(LogLevel.WARN, "Video", "Camera $id is still in use, trying anyway")
         repeat(2) { attempt ->
             try {
                 return openOnce(id)
             } catch (e: Exception) {
                 log(LogLevel.WARN, "Video", "Couldn't open camera $id, attempt ${attempt + 1}: $e")
                 delay(400)
+                if (!awaitCameraFree(context, id)) log(LogLevel.WARN, "Video", "Camera $id is still in use")
             }
         }
         return openOnce(id)
@@ -214,16 +215,18 @@ class VideoSession(
             else SessionConfiguration.SESSION_REGULAR
         val config = SessionConfiguration(type, listOf(OutputConfiguration(target)), context.mainExecutor, callback)
         config.sessionParameters = buildVideoRequest(device, setup, target, controls()).build()
-        // Only logged, since some phones say no to things that work.
-        val supported = withContext(videoBackground) {
-            runCatching { device.isSessionConfigurationSupported(config) }
+        log(LogLevel.INFO, "Video", "Camera to GPU: ${setup.input} at ${setup.fps} fps (${setup.route})")
+        val session = try {
+            withContext(videoBackground) { device.createCaptureSession(config) }
+            withTimeout(5000) { ready.await() }
+        } catch (e: Exception) {
+            // Only asked now, since it takes a while and some phones say no to things that work.
+            val supported = withContext(NonCancellable + videoBackground) {
+                runCatching { device.isSessionConfigurationSupported(config) }
+            }
+            log(LogLevel.WARN, "Video", "No session, supported=${supported.getOrElse { "unknown ($it)" }}: $e")
+            throw e
         }
-        log(
-            LogLevel.INFO, "Video", "Camera to GPU: ${setup.input} at ${setup.fps} fps (${setup.route}), " +
-                "supported=${supported.getOrElse { "unknown ($it)" }}"
-        )
-        withContext(videoBackground) { device.createCaptureSession(config) }
-        val session = withTimeout(5000) { ready.await() }
         val new = Stream(session, setup, target, Watcher())
         submit(new, buildVideoRequest(device, setup, target, controls()), repeating = true)
         withTimeoutOrNull(4000) { new.watcher.firstResult.await() } ?: throw IOException("No frames arrived")

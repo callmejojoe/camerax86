@@ -48,8 +48,11 @@ import com.example.camerax86.processing.without
 import com.example.camerax86.settings.VideoSettings
 import com.example.camerax86.settings.VideoSettingsStore
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -272,6 +275,12 @@ class VideoCamera(
         }
     }
 
+    /** Finds out ahead of time what these lenses can do, so that [open] is quicker. */
+    suspend fun prepare(lenses: Collection<LensCaps>) = lenses.forEach { lens ->
+        // If it fails, open() will say so.
+        runCatching { capsOf(lens) }.onFailure { if (it is CancellationException) throw it }
+    }
+
     private suspend fun capsOf(lens: LensCaps): VideoCaps {
         capsCache[lens.cameraId]?.let { return it }
         val read = withContext(videoBackground) { readVideoCaps(context, lens) }
@@ -402,8 +411,12 @@ class VideoCamera(
 
     /** From the camera through the GPU to the viewfinder. */
     private suspend fun startCamera(want: SessionSetup, recordingMatrix: FloatArray? = null) {
-        val gpu = gpu ?: withContext(videoBackground) { newGpu() }.also { gpu = it }
-        val device = session.open(want.caps)
+        fpsWatcher?.cancel() // or it would take the pause for a phone that can't keep up
+        // Side by side, since both take a while. If the camera fails, the next try still has the GPU.
+        val newGpu = if (gpu == null) scope.async(Dispatchers.IO) { newGpu() } else null
+        val opened = runCatching { session.open(want.caps) }
+        val gpu = newGpu?.await()?.also { gpu = it } ?: gpu ?: throw IOException("No graphics")
+        val device = opened.getOrThrow()
         val input = withContext(videoBackground) {
             gpu.showOn(want.texture)
             gpu.inputFor(want.input, recordingMatrix)
@@ -414,7 +427,6 @@ class VideoCamera(
         whiteBalance.renewLock()
         session.startStream(device, want, input)
         renewLock()
-        fpsWatcher?.cancel()
         fpsWatcher = session.watcher?.let { scope.launch { watchFps(gpu, it, want.fps?.upper ?: 30) } }
     }
 
@@ -444,7 +456,7 @@ class VideoCamera(
 
     private fun newGpu(): GpuPath {
         lateinit var path: GpuPath
-        path = GpuPath { context.mainExecutor.execute { onGpuBroke(path) } }
+        path = GpuPath(wantedLook) { context.mainExecutor.execute { onGpuBroke(path) } }
         return path
     }
 

@@ -7,7 +7,7 @@
 An optimistic project to improve the camera experience on my humble Android phone.
 
 A photo and video app that asks each lens what it can really do and only shows those controls.
-It's an early version (0.2.1), and the interface is still temporary.
+It's an early version (0.2.2), and the interface is still temporary.
 
 - **Photo**: JPEG, PNG or DNG at the lens's largest size, fast or best quality capture, flash, timer, grid, mirrored selfies,
   HDR and night mode, QR scanning
@@ -22,7 +22,8 @@ It's an early version (0.2.1), and the interface is still temporary.
 You need the Android SDK (API 37) and a phone with Android 10 or newer.
 
 ```sh
-./gradlew installDebug                                  # build and install
+./gradlew installRelease                                # build and install, for using the camera
+./gradlew installDebug                                  # quicker to build but much slower to use, for development
 ./gradlew --offline assembleDebug testDebugUnitTest     # build and test without a network
 ```
 
@@ -51,6 +52,9 @@ Everything is in `app/src/main/kotlin/com/example/camerax86/`:
 
 **Add a processing profile:** create a `ProcessingProfile` in its own file in `processing/` and append
 it to the list in `ProcessingProfiles.kt`. It then shows up in the settings when stock processing is off.
+
+**How a look is drawn:** all of its tone and colour, and the LUT, are worked out once into a table, which `LookShader.kt`
+looks up for every pixel. So more colour changes don't make it slower, only sharpness and clarity do.
 
 **LUTs (experimental):** import `.cube` files in the settings when stock processing is off. They are resampled to
 32 steps and come after the profile. Film looks made for Cineon Log, like those of DaVinci Resolve, are converted
