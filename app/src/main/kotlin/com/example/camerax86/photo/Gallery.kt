@@ -1,5 +1,7 @@
 package com.example.camerax86.photo
 
+import android.app.Activity
+import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -11,22 +13,33 @@ import com.example.camerax86.logging.CameraLog
 import com.example.camerax86.logging.LogLevel
 import java.util.concurrent.Executor
 
-/** The last photo or video taken, for the thumbnail beside the shutter. */
+/**
+ * The last photo or video taken, for the thumbnail beside the shutter.
+ *
+ * @param onlyNew leaves out everything from before this was created
+ */
 class Gallery(
     private val context: Context,
     private val photos: PhotoStore,
     private val main: Executor,
+    private val onlyNew: Boolean,
     private val show: (String) -> Unit,
     private val fail: (String, Throwable) -> Unit,
     private val log: CameraLog
 ) {
+    /** Only used on [photoThread]. If it can't be read, nothing counts as new. */
+    private val oldest by lazy { if (onlyNew) runCatching { photos.newestId() }.getOrDefault(Long.MAX_VALUE) else 0 }
     private var lastPhoto: SavedPhoto? = null
     var thumbnail by mutableStateOf<Bitmap?>(null)
         private set
 
+    init {
+        photoThread.execute { oldest }
+    }
+
     /** Videos count too: the thumbnail shows whatever was taken last. */
     fun refresh() = photoThread.execute {
-        val photo = runCatching { photos.latest() }
+        val photo = runCatching { photos.latest(newerThan = oldest) }
             .onFailure { log(LogLevel.WARN, "Gallery", "Couldn't look up the last photo: $it") }
             .getOrNull()
         val image = photo?.let {
@@ -42,6 +55,15 @@ class Gallery(
 
     fun openLast() {
         val photo = lastPhoto ?: return show("Nothing taken yet")
+        val lock = context.getSystemService(KeyguardManager::class.java)
+        if (!lock.isKeyguardLocked || context !is Activity) return open(photo)
+        // The gallery shows all the other photos too.
+        lock.requestDismissKeyguard(context, object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() = open(photo)
+        })
+    }
+
+    private fun open(photo: SavedPhoto) {
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(photo.uri, photo.mimeType)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

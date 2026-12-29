@@ -28,14 +28,15 @@ class SavedPhoto(val uri: Uri, val mimeType: String)
 class PhotoStore(context: Context) {
     private val resolver = context.contentResolver
 
-    fun newPhotoValues(format: PhotoFormat) = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, photoName(format, System.currentTimeMillis()))
+    /** @param takenAt can be a while ago, if other photos had to be processed first */
+    fun newPhotoValues(format: PhotoFormat, takenAt: Long) = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, photoName(format, takenAt))
         put(MediaStore.MediaColumns.MIME_TYPE, format.mimeType)
         put(MediaStore.MediaColumns.RELATIVE_PATH, FOLDER)
     }
 
     /** @param exif see [developedExif] */
-    fun saveBitmap(bitmap: Bitmap, format: PhotoFormat, exif: ByteArray?): Uri = write(format) { file ->
+    fun saveBitmap(bitmap: Bitmap, format: PhotoFormat, takenAt: Long, exif: ByteArray?): Uri = write(format, takenAt) { file ->
         val out = if (exif == null) file else file.withExif(format, exif)
         val compress =
             if (format == PhotoFormat.PNG) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
@@ -43,8 +44,8 @@ class PhotoStore(context: Context) {
     }
 
     /** Stores the camera's own JPEG, marking how it has to be turned to be upright. */
-    fun saveJpegBytes(jpeg: ByteArray, rotation: Int, mirror: Boolean): Uri {
-        val uri = write(PhotoFormat.JPEG) { it.write(jpeg) }
+    fun saveJpegBytes(jpeg: ByteArray, takenAt: Long, rotation: Int, mirror: Boolean): Uri {
+        val uri = write(PhotoFormat.JPEG, takenAt) { it.write(jpeg) }
         resolver.openFileDescriptor(uri, "rw")?.use {
             ExifInterface(it.fileDescriptor).apply {
                 setAttribute(ExifInterface.TAG_ORIENTATION, exifOrientation(rotation, mirror).toString())
@@ -54,8 +55,8 @@ class PhotoStore(context: Context) {
         return uri
     }
 
-    private fun write(format: PhotoFormat, block: (OutputStream) -> Unit): Uri {
-        val values = newPhotoValues(format).apply { put(MediaStore.MediaColumns.IS_PENDING, 1) }
+    private fun write(format: PhotoFormat, takenAt: Long, block: (OutputStream) -> Unit): Uri {
+        val values = newPhotoValues(format, takenAt).apply { put(MediaStore.MediaColumns.IS_PENDING, 1) }
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("MediaStore refused the photo")
         try {
@@ -71,18 +72,29 @@ class PhotoStore(context: Context) {
     }
 
     /** The newest photo or video taken by this app. It can see its own files without a permission. */
-    fun latest(): SavedPhoto? = listOfNotNull(
-        newestIn(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, FOLDER),
-        newestIn(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, VideoStore.FOLDER)
+    fun latest(newerThan: Long = 0): SavedPhoto? = listOfNotNull(
+        newestIn(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, FOLDER, newerThan),
+        newestIn(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, VideoStore.FOLDER, newerThan)
     ).maxByOrNull { it.first }?.second
 
-    private fun newestIn(collection: Uri, folder: String): Pair<Long, SavedPhoto>? = resolver.query(
+    /** Everything added later has a higher one, photos and videos alike. 0 if there is nothing yet. */
+    fun newestId(): Long = listOf(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+    ).maxOf { collection ->
+        val id = MediaStore.MediaColumns._ID
+        val cursor = resolver.query(collection, arrayOf(id), null, null, "$id DESC")
+            ?: throw IOException("MediaStore didn't answer")
+        cursor.use { if (it.moveToFirst()) it.getLong(0) else 0 }
+    }
+
+    private fun newestIn(collection: Uri, folder: String, newerThan: Long): Pair<Long, SavedPhoto>? = resolver.query(
         collection,
         arrayOf(
             MediaStore.MediaColumns._ID, MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.DATE_ADDED
         ),
-        "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
-        arrayOf("$folder/"),
+        "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0 AND " +
+            "${MediaStore.MediaColumns._ID} > ?",
+        arrayOf("$folder/", "$newerThan"),
         "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.MediaColumns._ID} DESC"
     )?.use { c ->
         if (!c.moveToFirst()) return null

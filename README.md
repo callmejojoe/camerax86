@@ -14,6 +14,7 @@ It's an early version (0.2.1), and the interface is still temporary.
   switching lenses while recording
 - **Both**: tap to focus, hold to lock, zoom, manual focus, ISO and shutter speed, white balance, noise reduction, accent colours,
   in-app logs
+- **Default camera**: opens from camera shortcuts and on top of the lock screen, where it only shows the photos just taken
 
 ## Build
 

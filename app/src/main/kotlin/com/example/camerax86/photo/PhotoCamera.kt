@@ -77,7 +77,7 @@ import kotlinx.coroutines.MainScope
  * A setting that fails is reported, logged and rolled back to the last setup that delivered frames.
  */
 @OptIn(ExperimentalCamera2Interop::class)
-class PhotoCamera(private val context: Context) : CameraControls {
+class PhotoCamera(private val context: Context, onlyNewPhotos: Boolean = false) : CameraControls {
     private val main = ContextCompat.getMainExecutor(context)
     private val store = SettingsStore(context)
     private val photos = PhotoStore(context)
@@ -101,9 +101,12 @@ class PhotoCamera(private val context: Context) : CameraControls {
     override val shutterRange get() = lens?.shutterRange
     override var activeLock by mutableStateOf<String?>(null)
         private set
-    /** True from the shutter press until the photo is stored. Blocks a second capture. */
-    var saving by mutableStateOf(false)
-        private set
+    private val shots = ShotQueue()
+    /** The camera is busy with a photo, or with finding out if it can do RAW. Don't set it up again. */
+    val capturing get() = shots.capturing || testingRaw
+    val canTakePhoto get() = shots.canStart && !testingRaw
+    /** Photos are being developed or stored, which doesn't need the camera. */
+    val processing get() = shots.unsaved > if (shots.capturing) 1 else 0
     override var message by mutableStateOf<UserMessage?>(null)
         private set
 
@@ -113,8 +116,8 @@ class PhotoCamera(private val context: Context) : CameraControls {
     override val manualFocus: FocusControl = FocusControl(
         MainScope(), { lens }, { lastFrame }, ::applyManualControls, ::show, ::log
     )
-    val gallery = Gallery(context, photos, main, ::show, ::fail, ::log)
-    private val capture = PhotoCapture(context, photos, main, ::onPhotoSaved, ::onPhotoFailed, ::fail)
+    val gallery = Gallery(context, photos, main, onlyNewPhotos, ::show, ::fail, ::log)
+    private val capture = PhotoCapture(context, photos, main, ::fail)
 
     private var owner: LifecycleOwner? = null
     private var provider: ProcessCameraProvider? = null
@@ -129,7 +132,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
 
     private val previewEffect = PreviewEffect { error -> main.execute { onPreviewEffectFailed(error) } }
     private var previewEffectWorks = true
-    /** The camera has to be set up again, but not before the photo is saved. */
+    /** The camera has to be set up again, but not before the photo is taken. */
     private var rebindAfterPhoto = false
 
     private var bindId = 0
@@ -140,7 +143,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
     private val stateObserver = Observer<CameraState>(::onCameraState)
 
     private var rawWorks by mutableStateOf<Set<Int>>(emptySet())
-    private var testingRaw = false
+    private var testingRaw by mutableStateOf(false)
 
     private var deviceRotation = Surface.ROTATION_0
     private val rotationListener = object : OrientationEventListener(context) {
@@ -154,10 +157,18 @@ class PhotoCamera(private val context: Context) : CameraControls {
     // Written on camera threads.
     @Volatile private var previewResult: CaptureResult? = null
     @Volatile private var lastFrame: CaptureResult? = null
-    @Volatile private var stillResult: CaptureResult? = null
-    /** When the sensor started on the photo, and when the button was pressed for it. */
-    @Volatile private var exposedAt: Long? = null
-    private var pressedAt = 0L
+    @Volatile private var shot: Shot? = null
+
+    /** What to remember about a photo until it is stored. The settings can be different by then. */
+    private class Shot(
+        val format: PhotoFormat, val size: Size?, val priority: String, val cameraId: String?, val settings: String
+    ) {
+        val takenAt = System.currentTimeMillis()
+        val pressedAt = SystemClock.elapsedRealtime()
+        /** When the sensor started on it. */
+        @Volatile var exposedAt: Long? = null
+        @Volatile var result: CaptureResult? = null
+    }
 
     // What actually applies on the current lens, whatever the saved settings ask for.
 
@@ -194,7 +205,13 @@ class PhotoCamera(private val context: Context) : CameraControls {
     fun start(owner: LifecycleOwner) {
         this.owner = owner
         owner.lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) = rotationListener.enable()
+            override fun onStart(owner: LifecycleOwner) {
+                rotationListener.enable()
+                // The one on the lock screen takes the camera away from this one.
+                val capture = imageCapture ?: return
+                if (provider?.isBound(capture) == false) bind()
+            }
+
             override fun onResume(owner: LifecycleOwner) = gallery.refresh()
             override fun onStop(owner: LifecycleOwner) = rotationListener.disable()
             override fun onDestroy(owner: LifecycleOwner) = previewEffect.release()
@@ -220,8 +237,8 @@ class PhotoCamera(private val context: Context) : CameraControls {
 
     /** Asks before [release]. Shows why if the camera can't be given away right now. */
     fun canRelease(): Boolean {
-        if (saving) show("Still saving the last photo")
-        return !saving
+        if (capturing) show("Still taking the last photo")
+        return !capturing
     }
 
     /** Gives the camera to video mode. Returns once it is really closed. */
@@ -404,11 +421,11 @@ class PhotoCamera(private val context: Context) : CameraControls {
         if (!previewEffectWorks) return
         previewEffectWorks = false
         fail("Can't show the profile live", error)
-        if (saving) rebindAfterPhoto = true else bind()
+        if (capturing) rebindAfterPhoto = true else bind()
     }
 
-    private fun onPhotoDone() {
-        saving = false
+    private fun onCaptured() {
+        shots.captured()
         if (!rebindAfterPhoto) return
         rebindAfterPhoto = false
         bind()
@@ -454,7 +471,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
             return
         }
         // Rebinding now would abort the photo that is being taken.
-        if (saving) return show("Still saving the last photo")
+        if (capturing) return show("Still taking the last photo")
         settings = new
         bind()
     }
@@ -631,52 +648,55 @@ class PhotoCamera(private val context: Context) : CameraControls {
     // Capture
 
     fun takePhoto() {
-        if (saving) return
+        if (!canTakePhoto) return
         val chosen = ProcessingProfile(profile.id, profile.label, look)
         val useCase = imageCapture ?: return show("The camera isn't ready")
-        saving = true
-        stillResult = null
-        exposedAt = null
-        pressedAt = SystemClock.elapsedRealtime()
-        capture.take(useCase, format, mirror = settings.mirrorSelfie && canMirror, chosen)
+        val new = Shot(format, photoSize, settings.capturePriority.label, lens?.cameraId, describeSettings())
+        shot = new
+        shots.start()
+        capture.take(
+            useCase, format, mirror = settings.mirrorSelfie && canMirror, chosen, new.takenAt, ::onCaptured
+        ) { result ->
+            shots.done()
+            result.fold({ onPhotoSaved(new, it) }, { onPhotoFailed(new, it) })
+        }
     }
 
-    private fun onPhotoSaved(photo: SavedPhoto) {
-        log(LogLevel.INFO, "Capture", "${settings.capturePriority.label}: " +
-            "shutter lag ${exposedAt?.let { "${it - pressedAt} ms" } ?: "not reported"}, " +
-            "saved after ${SystemClock.elapsedRealtime() - pressedAt} ms")
-        onPhotoDone()
-        val still = stillResult
+    private fun onPhotoSaved(shot: Shot, photo: SavedPhoto) {
+        fun log(level: LogLevel, tag: String, text: String) =
+            AppLog.write(level, tag, text, shot.cameraId, shot.settings)
+
+        log(LogLevel.INFO, "Capture", "${shot.priority}: " +
+            "shutter lag ${shot.exposedAt?.let { "${it - shot.pressedAt} ms" } ?: "not reported"}, " +
+            "saved after ${SystemClock.elapsedRealtime() - shot.pressedAt} ms, ${shots.unsaved} more on their way")
+        val still = shot.result
         when {
             still != null -> log(LogLevel.INFO, "Processing", "Photo: ${describeModes(still)}")
             else -> log(LogLevel.WARN, "Processing", "No result for the photo itself. " +
                 "Preview: ${previewResult?.let(::describeModes)}")
         }
         // DNGs are left out because the decoder reports their embedded preview.
-        val expected = photoSize.takeIf { photo.mimeType != PhotoFormat.DNG.mimeType }
+        val expected = shot.size.takeIf { photo.mimeType != PhotoFormat.DNG.mimeType }
         photoThread.execute {
             val actual = runCatching { photos.sizeOf(photo.uri) }.getOrNull()
             val metadata = runCatching { photos.metadataOf(photo.uri) }.getOrElse { "unreadable: $it" }
-            main.execute {
-                val matches = expected == null || actual == null ||
-                    maxOf(actual.width, actual.height) == maxOf(expected.width, expected.height) &&
-                    minOf(actual.width, actual.height) == minOf(expected.width, expected.height)
-                log(
-                    if (matches) LogLevel.INFO else LogLevel.WARN, "Capture",
-                    "Saved ${photo.mimeType} $actual" + if (matches) "" else ", expected $expected"
-                )
-                log(LogLevel.INFO, "Metadata", metadata)
-            }
+            val matches = expected == null || actual == null ||
+                maxOf(actual.width, actual.height) == maxOf(expected.width, expected.height) &&
+                minOf(actual.width, actual.height) == minOf(expected.width, expected.height)
+            log(
+                if (matches) LogLevel.INFO else LogLevel.WARN, "Capture",
+                "Saved ${photo.mimeType} $actual" + if (matches) "" else ", expected $expected"
+            )
+            log(LogLevel.INFO, "Metadata", metadata)
         }
         gallery.refresh()
     }
 
-    private fun onPhotoFailed(error: Throwable) {
-        onPhotoDone()
+    private fun onPhotoFailed(shot: Shot, error: Throwable) {
         fail("Photo failed", error)
         // JPEG always has to work, so don't get stuck on a format that doesn't.
         val aborted = (error as? ImageCaptureException)?.imageCaptureError == ImageCapture.ERROR_CAMERA_CLOSED
-        if (format == PhotoFormat.DNG && !aborted) {
+        if (shot.format == PhotoFormat.DNG && format == PhotoFormat.DNG && !aborted) {
             update(settings.copy(format = PhotoFormat.JPEG))
             show("DNG failed, switched to JPEG")
         }
@@ -703,8 +723,9 @@ class PhotoCamera(private val context: Context) : CameraControls {
             session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long
         ) {
             val intent = request.get(CaptureRequest.CONTROL_CAPTURE_INTENT)
-            if (intent == CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE && exposedAt == null) {
-                exposedAt = SystemClock.elapsedRealtime()
+            val shot = shot ?: return
+            if (intent == CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE && shot.exposedAt == null) {
+                shot.exposedAt = SystemClock.elapsedRealtime()
             }
         }
 
@@ -713,7 +734,7 @@ class PhotoCamera(private val context: Context) : CameraControls {
         ) {
             val intent = result.get(CaptureResult.CONTROL_CAPTURE_INTENT)
                 ?: request.get(CaptureRequest.CONTROL_CAPTURE_INTENT)
-            if (intent == CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE) stillResult = result
+            if (intent == CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE) shot?.result = result
         }
     }
 
@@ -723,9 +744,8 @@ class PhotoCamera(private val context: Context) : CameraControls {
 
     private fun testRawIfNeeded() {
         val lens = lens ?: return
-        if (!lens.claimsRaw || saving || store.rawTestResult(rawKey(lens)) != null) return
+        if (!lens.claimsRaw || capturing || store.rawTestResult(rawKey(lens)) != null) return
         log(LogLevel.INFO, "RAW", "Testing RAW capture")
-        saving = true
         testingRaw = true
         bind()
     }
@@ -753,7 +773,6 @@ class PhotoCamera(private val context: Context) : CameraControls {
     private fun finishRawTest(passed: Boolean, detail: String, conclusive: Boolean = true) {
         val lens = lens
         testingRaw = false
-        saving = false
         log(LogLevel.INFO, "RAW", "RAW test ${if (passed) "passed" else "failed"}: $detail")
         if (lens != null) {
             if (conclusive) store.saveRawTestResult(rawKey(lens), passed)

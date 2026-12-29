@@ -1,5 +1,6 @@
 package com.example.camerax86.ui
 
+import android.provider.MediaStore
 import android.util.Size
 import android.view.HapticFeedbackConstants
 import android.view.TextureView
@@ -56,18 +57,27 @@ enum class CaptureMode(val captureColor: Color) {
     VIDEO(Color(0xFFFF3B30))
 }
 
+/** Null for the launcher, which goes back to whatever was open. */
+fun modeFor(action: String?): CaptureMode? = when (action) {
+    MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA, MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE -> CaptureMode.PHOTO
+    MediaStore.INTENT_ACTION_VIDEO_CAMERA -> CaptureMode.VIDEO
+    else -> null
+}
+
 enum class Sheet { RESOLUTION, SETTINGS, VIDEO_SIZE, VIDEO_SETTINGS }
 
 @Composable
 fun CameraScreen(
     camera: PhotoCamera,
     video: VideoCamera,
+    requestedMode: CaptureMode?,
+    onModeOpened: () -> Unit,
     active: Boolean,
     askMicrophone: () -> Unit,
     setShutterKey: ((() -> Unit)?) -> Unit,
     onOpenLogs: () -> Unit
 ) {
-    var mode by rememberSaveable { mutableStateOf(CaptureMode.PHOTO) }
+    var mode by rememberSaveable { mutableStateOf(requestedMode ?: CaptureMode.PHOTO) }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     var editing by rememberSaveable { mutableStateOf(false) }
     val blink = remember { Animatable(0f) }
@@ -99,7 +109,7 @@ fun CameraScreen(
                 video.toggleRecording()
             }
             countdownJob != null -> cancelCountdown()
-            camera.saving -> Unit
+            !camera.canTakePhoto -> Unit
             settings.timer == ShutterTimer.OFF -> capture()
             else -> countdownJob = scope.launch {
                 for (second in settings.timer.seconds downTo 1) {
@@ -118,6 +128,14 @@ fun CameraScreen(
     DisposableEffect(active) {
         setShutterKey(if (active) ({ shutter() }) else null)
         onDispose { setShutterKey(null) }
+    }
+    LaunchedEffect(requestedMode) {
+        if (requestedMode == null) return@LaunchedEffect
+        // Switching would cut off what is being taken.
+        snapshotFlow { video.busy || camera.capturing }.first { !it }
+        cancelCountdown()
+        mode = requestedMode
+        onModeOpened()
     }
     // Only one of the two can have the camera, so each waits for the other to let go of it.
     LaunchedEffect(mode) {
@@ -195,7 +213,7 @@ fun CameraScreen(
                 ModeSwitch(
                     selected = mode,
                     onSelect = {
-                        // Switching would cut off a recording or a photo that is still being saved.
+                        // Switching would cut off a recording or a photo that is still being taken.
                         if (it != mode && !video.busy && (mode == CaptureMode.VIDEO || camera.canRelease())) {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             cancelCountdown()

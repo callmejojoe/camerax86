@@ -27,6 +27,8 @@ private fun colorsFor(accent: AccentColor) = darkColorScheme(
 fun CameraApp(
     camera: PhotoCamera,
     video: VideoCamera,
+    requestedMode: CaptureMode?,
+    onModeOpened: () -> Unit,
     askMicrophone: () -> Unit,
     setShutterKey: ((() -> Unit)?) -> Unit
 ) {
@@ -34,7 +36,7 @@ fun CameraApp(
     val accent = camera.settings.accent
     MaterialTheme(remember(accent) { colorsFor(accent) }) {
         CameraScreen(
-            camera, video, active = !showLogs, askMicrophone, setShutterKey, onOpenLogs = { showLogs = true }
+            camera, video, requestedMode, onModeOpened, active = !showLogs, askMicrophone, setShutterKey, onOpenLogs = { showLogs = true }
         )
         if (showLogs) LogScreen(onClose = { showLogs = false })
     }

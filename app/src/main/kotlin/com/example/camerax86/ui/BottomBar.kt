@@ -120,10 +120,13 @@ fun BottomRow(
                     Modifier.fillMaxSize(), contentScale = ContentScale.Crop
                 )
             }
+            if (camera.processing) CircularProgressIndicator(
+                Modifier.align(Alignment.Center).size(28.dp), color = Color.White, strokeWidth = 3.dp
+            )
         }
         Shutter(
             mode.captureColor,
-            saving = camera.saving || video.state == RecordState.STARTING || video.state == RecordState.SAVING,
+            saving = !camera.canTakePhoto || video.state == RecordState.STARTING || video.state == RecordState.SAVING,
             stop = video.state == RecordState.RECORDING || video.state == RecordState.PAUSED,
             onCapture
         )

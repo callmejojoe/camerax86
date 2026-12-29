@@ -1,6 +1,7 @@
 package com.example.camerax86
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
@@ -11,6 +12,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -18,17 +22,25 @@ import com.example.camerax86.logging.AppLog
 import com.example.camerax86.logging.LogLevel
 import com.example.camerax86.photo.PhotoCamera
 import com.example.camerax86.ui.CameraApp
+import com.example.camerax86.ui.CaptureMode
+import com.example.camerax86.ui.modeFor
 import com.example.camerax86.video.VideoCamera
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
-    private val camera by lazy { PhotoCamera(this) }
+open class MainActivity : ComponentActivity() {
+    /** True on the lock screen, where older photos are nobody's business. */
+    protected open val onlyNewPhotos = false
+
+    private val camera by lazy { PhotoCamera(this, onlyNewPhotos) }
     private val video by lazy {
         VideoCamera(
             this, selectedProfile = { camera.selectedProfile }, selectedLook = { camera.selectedLook },
             onSaved = camera.gallery::refresh
         )
     }
+
+    /** What another app or a shortcut wants to open, until the camera screen has done it. */
+    private var requestedMode by mutableStateOf<CaptureMode?>(null)
 
     /** Set by the camera screen while the volume buttons should act as the shutter. */
     private var onShutterKey: (() -> Unit)? = null
@@ -62,14 +74,24 @@ class MainActivity : ComponentActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.statusBars())
         }
+        if (savedInstanceState == null) requestedMode = modeFor(intent.action)
         askPermission.launch(Manifest.permission.CAMERA)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        modeFor(intent.action)?.let { requestedMode = it }
     }
 
     private fun start() {
         camera.start(this)
         video.start(this)
         setContent {
-            CameraApp(camera, video, ::askMicrophoneOnce, setShutterKey = { onShutterKey = it })
+            CameraApp(
+                camera, video, requestedMode, onModeOpened = { requestedMode = null },
+                ::askMicrophoneOnce, setShutterKey = { onShutterKey = it }
+            )
         }
     }
 

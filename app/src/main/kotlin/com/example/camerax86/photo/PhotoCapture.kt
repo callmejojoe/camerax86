@@ -11,6 +11,7 @@ import com.example.camerax86.logging.LogLevel
 import com.example.camerax86.processing.ProcessingProfile
 import com.example.camerax86.settings.PhotoFormat
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 /** A DNG is always the sensor's own data, whatever the profile. The others are only decoded if they have to be. */
 fun needsDeveloping(format: PhotoFormat, profile: ProcessingProfile) = when (format) {
@@ -19,9 +20,11 @@ fun needsDeveloping(format: PhotoFormat, profile: ProcessingProfile) = when (for
     PhotoFormat.JPEG -> profile.process != null
 }
 
+/** Only collects pictures from the camera, so that developing one doesn't hold up the next. */
+private val receiver: Executor = Executors.newSingleThreadExecutor()
+
 /**
- * Takes a photo, develops it if needed and stores it. The callbacks run on the main thread, and
- * every [take] ends in either [onSaved] or [onFailed].
+ * Takes a photo, develops it if needed and stores it. The callbacks run on the main thread.
  *
  * @param onProblem something went wrong, but the photo is still being saved
  */
@@ -29,78 +32,101 @@ class PhotoCapture(
     private val context: Context,
     private val photos: PhotoStore,
     private val main: Executor,
-    private val onSaved: (SavedPhoto) -> Unit,
-    private val onFailed: (Throwable) -> Unit,
     private val onProblem: (String, Throwable) -> Unit
 ) {
-    fun take(capture: ImageCapture, format: PhotoFormat, mirror: Boolean, profile: ProcessingProfile) {
+    /**
+     * @param onCaptured the camera is free for the next one
+     * @param onDone always called once, after [onCaptured]
+     */
+    fun take(
+        capture: ImageCapture, format: PhotoFormat, mirror: Boolean, profile: ProcessingProfile, takenAt: Long,
+        onCaptured: () -> Unit, onDone: (Result<SavedPhoto>) -> Unit
+    ) {
+        fun finish(result: Result<SavedPhoto>) {
+            onCaptured()
+            onDone(result)
+        }
         try {
             if (needsDeveloping(format, profile)) {
-                captureAndDevelop(capture, format, mirror, profile.process)
+                captureAndDevelop(capture, format, mirror, profile.process, takenAt, onCaptured, onDone)
             } else {
-                captureToFile(capture, format, mirror)
+                captureToFile(capture, format, mirror, takenAt, ::finish)
             }
         } catch (e: Exception) {
-            onFailed(e)
+            finish(Result.failure(e))
         }
     }
 
     /** CameraX writes the camera's own file. Mirroring only sets an EXIF flag, so nothing is lost. */
-    private fun captureToFile(capture: ImageCapture, format: PhotoFormat, mirror: Boolean) {
+    private fun captureToFile(
+        capture: ImageCapture, format: PhotoFormat, mirror: Boolean, takenAt: Long, finish: (Result<SavedPhoto>) -> Unit
+    ) {
         val output = ImageCapture.OutputFileOptions.Builder(
             context.contentResolver,
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            photos.newPhotoValues(format)
+            photos.newPhotoValues(format, takenAt)
         ).setMetadata(ImageCapture.Metadata().apply { isReversedHorizontal = mirror }).build()
 
         capture.takePicture(output, main, object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                 val uri = result.savedUri
-                if (uri == null) onFailed(IllegalStateException("No file was saved"))
-                else onSaved(SavedPhoto(uri, format.mimeType))
+                finish(
+                    if (uri == null) Result.failure(IllegalStateException("No file was saved"))
+                    else Result.success(SavedPhoto(uri, format.mimeType))
+                )
             }
 
-            override fun onError(e: ImageCaptureException) = onFailed(e)
+            override fun onError(e: ImageCaptureException) = finish(Result.failure(e))
         })
     }
 
     /** For PNG and profiles: works on the decoded pixels, off the main thread. */
     private fun captureAndDevelop(
-        capture: ImageCapture,
-        format: PhotoFormat,
-        mirror: Boolean,
-        process: ((Bitmap) -> Bitmap)?
-    ) = capture.takePicture(photoThread, object : ImageCapture.OnImageCapturedCallback() {
+        capture: ImageCapture, format: PhotoFormat, mirror: Boolean, process: ((Bitmap) -> Bitmap)?, takenAt: Long,
+        onCaptured: () -> Unit, onDone: (Result<SavedPhoto>) -> Unit
+    ) = capture.takePicture(receiver, object : ImageCapture.OnImageCapturedCallback() {
         override fun onCaptureSuccess(image: ImageProxy) {
             val rotation = image.imageInfo.rotationDegrees
-            val result = runCatching {
-                val jpeg = image.use {
+            val jpeg = runCatching {
+                image.use {
                     val buffer = it.planes[0].buffer
                     ByteArray(buffer.remaining()).also(buffer::get)
                 }
-                val notMade = "Couldn't make the $format, saved the original"
-                var problem = notMade
-                try {
-                    val upright = decodeUpright(jpeg, rotation, mirror)
-                    val developed = if (process == null) upright else {
-                        problem = "Couldn't apply the profile, saved the original"
-                        process(upright).also { upright.recycle() }
-                    }
-                    problem = notMade
-                    // The photo matters more than its metadata.
-                    val exif = runCatching { developedExif(jpeg, developed.width, developed.height) }
-                        .onFailure { AppLog.write(LogLevel.WARN, "Metadata", "Couldn't read the camera's EXIF data: $it") }
-                        .getOrNull()
-                    SavedPhoto(photos.saveBitmap(developed, format, exif), format.mimeType)
-                } catch (e: Throwable) { // includes running out of memory: keep the shot anyway
-                    val uri = photos.saveJpegBytes(jpeg, rotation, mirror)
-                    main.execute { onProblem(problem, e) }
-                    SavedPhoto(uri, PhotoFormat.JPEG.mimeType)
-                }
             }
-            main.execute { result.fold(onSaved, onFailed) }
+            main.execute(onCaptured)
+            photoThread.execute {
+                val result = jpeg.mapCatching { develop(it, format, rotation, mirror, process, takenAt) }
+                main.execute { onDone(result) }
+            }
         }
 
-        override fun onError(e: ImageCaptureException) = main.execute { onFailed(e) }
+        override fun onError(e: ImageCaptureException) = main.execute {
+            onCaptured()
+            onDone(Result.failure(e))
+        }
     })
+
+    private fun develop(
+        jpeg: ByteArray, format: PhotoFormat, rotation: Int, mirror: Boolean, process: ((Bitmap) -> Bitmap)?, takenAt: Long
+    ): SavedPhoto {
+        val notMade = "Couldn't make the $format, saved the original"
+        var problem = notMade
+        return try {
+            val upright = decodeUpright(jpeg, rotation, mirror)
+            val developed = if (process == null) upright else {
+                problem = "Couldn't apply the profile, saved the original"
+                process(upright).also { upright.recycle() }
+            }
+            problem = notMade
+            // The photo matters more than its metadata.
+            val exif = runCatching { developedExif(jpeg, developed.width, developed.height) }
+                .onFailure { AppLog.write(LogLevel.WARN, "Metadata", "Couldn't read the camera's EXIF data: $it") }
+                .getOrNull()
+            SavedPhoto(photos.saveBitmap(developed, format, takenAt, exif), format.mimeType)
+        } catch (e: Throwable) { // includes running out of memory: keep the shot anyway
+            val uri = photos.saveJpegBytes(jpeg, takenAt, rotation, mirror)
+            main.execute { onProblem(problem, e) }
+            SavedPhoto(uri, PhotoFormat.JPEG.mimeType)
+        }
+    }
 }
